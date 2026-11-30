@@ -6,7 +6,7 @@
 **Année académique :** 2026–2027  
 **Groupe :** G8  
 **Projet :** Modem acoustique  
-**Dernière actualisation :** 27 novembre 2026  
+**Dernière actualisation :** 30 novembre 2026<br>
 **Branche Git actuelle :** `feature/noise-protection`<br>
 **Commit de base vérifié :** `28012ac` — `feat: module 3 phase 2 ARQ FSK et mesures AWGN`. Les corrections et la phase 3 décrites ci-dessous sont des modifications locales non encore commitées.
 
@@ -46,7 +46,8 @@ Transmettre un fichier entre deux ordinateurs exclusivement par un canal sonore,
 | Module 1 numérique | **TERMINÉ** dans son périmètre local, sans validation officielle |
 | Module 2 | **PARTIELLEMENT TERMINÉ** : émission/démodulation/simulation disponibles; canal physique non stable ni validé |
 | Module 3 | **PARTIELLEMENT TERMINÉ** : ARQ/FSK et transfert complet de fichiers simulés; canal ARQ audio physique restant |
-| Suite actuelle | **113 tests réussis, 14 sous-tests réussis**, durée observée 42,71 s |
+| Suite avant audit G8 | 126 tests réussis, 0 échec, 0 erreur, 74,013 s |
+| Audit de conformité G8 | **139 tests exécutés : 136 réussis, 3 échecs de conformité**, 69,204 s |
 | Validation enseignant | J1–J7 non déclarés acquis sans preuve réelle |
 
 ### Protection contre les bruits extérieurs — 27 novembre 2026
@@ -75,8 +76,10 @@ coïncidence de bruit étroit après passe-bande, puis relevé le contraste I/Q 
 sans transmission par profil donne 0 faux préambule sur les trois modes (900
 analyses). C'est une validation logicielle brève, non une mesure physique.
 `analyser_capture_physique.py` compare désormais une capture WAV réelle avec
-référence post-décodage seulement. Le canal ARQ audio semi-duplex, les ACK/NAK
-physiques et SHA-256 sur l'air restent non réalisés.
+référence post-décodage seulement. À la fin de cette phase, le canal ARQ audio
+semi-duplex n'était pas encore implémenté; sa mise en œuvre logicielle est
+décrite dans la phase 4 ci-dessous. Aucune transmission physique ACK/NAK ni
+vérification SHA-256 sur l'air n'est revendiquée.
 
 La phase 4 introduit `canal_audio_arq.py` et `transfert_audio.py` : une
 machine semi-duplex transmet désormais I, ACK et NAK par les primitives audio,
@@ -85,7 +88,64 @@ La valeur d'acquisition 2,168 est traitée comme saturation réelle de float32,
 jamais normalisée silencieusement. Les tests utilisent des mocks; une
 validation sur deux PC reste à exécuter et consigner.
 
+### Corrections de réception et introduction de la FEC — 30 novembre 2026
+
+La détection n'accepte plus un verrouillage sur la seule transition porteuse
+f1 → start f0 : le motif complet de synchronisation de 32 bits doit être
+retrouvé exactement. Si plusieurs décalages donnent le même motif, le récepteur
+retient celui qui est le plus proche de l'estimation de porteuse. Cela évite le
+décalage de phase constaté notamment avec Bell 103 sans changer aucun profil.
+Pour les trames protégées, la longueur annoncée permet d'arrêter la lecture à
+la fin exacte; la garde de silence évite aussi de prendre les échos de fin pour
+des caractères supplémentaires. Une trame réellement tronquée reste signalée.
+
+La protection FEC est introduite pour le format de message audio autonome :
+chaque octet du corps (MAGIC, version, longueur, charge et CRC-16) est encodé
+en Hamming(12,8), puis transmis en 8N1. Le décodeur ignore les quatre bits de
+remplissage du conteneur de 16 bits, corrige au plus une erreur par mot et
+laisse le CRC rejeter les erreurs résiduelles. La longueur sur le fil est
+calculée depuis l'en-tête décodé.
+
+La FEC n'est pas ajoutée au protocole officiel TLM-HDLC/ARQ : `construire_trame`
+et `CanalFSK` gardent leur structure et leur CRC, sans appel au code Hamming.
+Le transfert audio ARQ conserve lui aussi HDLC/CRC et ARQ sans Hamming;
+`transfert_audio.py` ajoute toutefois l'empreinte SHA-256 de 32 octets à la
+charge TLM1, puis la vérifie après reconstruction. Le transfert ARQ/FSK simulé
+compare également les empreintes après reconstruction. Ces implémentations ne
+constituent pas une validation physique.
+
+Il n'existe pas de commutateur FEC dans `signal_message` : ce format autonome
+utilise Hamming; le protocole HDLC/ARQ constitue le chemin sans FEC. Les options
+`off|basic|advanced` règlent le DSP, pas la FEC. Les fréquences G8 officielles
+restent **7400/7600 Hz**.
+
+Pour l'audio, `device=None` choisit les entrées/sorties nommées `default
+source` / `default sink` si PortAudio les expose, sinon laisse le choix au
+périphérique par défaut PortAudio. Un index explicite obsolète, tel que 12,
+n'est pas remplacé silencieusement : l'erreur est remontée avec le rôle,
+l'index et le détail `Error querying device 12`. La liste effective reste
+consultable avec `--liste-peripheriques`. Aucun résultat physique n'est ajouté
+par ces corrections.
+
 > Une simulation est une prédiction ou une mesure numérique. Elle ne constitue pas un essai physique ni une validation officielle.
+
+### Audit de conformité G8 — 30 novembre 2026
+
+L'audit complet demandé est consigné dans
+[AUDIT_CONFORMITE_G8.md](AUDIT_CONFORMITE_G8.md). Il n'a modifié aucun code de
+production. Les fréquences émises et paramètres G8 testés à l'exécution sont
+conformes; le CRC-16/CCITT-FALSE, les sérialisations 8N1/8E2, le bit stuffing,
+HDLC, ARQ par défaut, ACK/NAK, les profils expérimentaux séparés et la
+comparaison SHA-256 logicielle sont également vérifiés. Les essais audio
+restent simulés/mokés et ne certifient pas une transmission physique.
+
+Trois écarts sont confirmés par les nouveaux tests : la bande théorique codée
+est 1000 Hz au lieu de 800 Hz; `signal_message` n'offre pas d'option pour
+désactiver Hamming/FEC; le plafond ARQ peut être explicitement augmenté au-delà
+de cinq tentatives malgré sa valeur par défaut de cinq. La suite actuelle
+compte donc 139 tests, dont 136 réussis et 3 échecs précisément associés à ces
+écarts. Les corrections sont proposées dans le rapport d'audit, mais ne sont
+pas appliquées.
 
 ## 2. Architecture générale
 
@@ -121,7 +181,10 @@ flowchart LR
 - **Décompression :** restauration uniquement si l'en-tête indique la compression.
 - **SHA-256 :** comparaison finale entre empreinte originale et reçue.
 
-Dans la chaîne simulée, I, ACK et NAK traversent le canal FSK. Dans la chaîne physique actuelle, les ACK/NAK audio ne sont pas encore intégrés à un protocole semi-duplex complet entre deux ordinateurs.
+Dans la chaîne simulée, I, ACK et NAK traversent le canal FSK. Le code
+`canal_audio_arq.py`/`transfert_audio.py` implémente aussi l'échange audio
+semi-duplex; son fonctionnement matériel entre deux ordinateurs reste à
+valider et n'est pas présenté comme un résultat physique acquis.
 
 ## 3. Configuration G8 et profils
 
@@ -420,13 +483,15 @@ Preuves : [synthese_awgn.csv](../mesures/module3/simulation_corrigee/synthese_aw
 | Décompression | IMPLÉMENTÉ |
 | SHA-256 | IMPLÉMENTÉ localement |
 | Chaîne fichier ARQ/FSK simulée | INTÉGRÉE et testée via `main.py fichier-simuler` |
-| Chaîne fichier ARQ audio entre deux PC | NON IMPLÉMENTÉE |
+| Chaîne fichier ARQ audio | IMPLÉMENTÉE dans `transfert_audio.py`; non validée physiquement entre deux PC |
 
 Tests TXT, CSV, PNG, ZIP, BIN, fichier vide, 1 Kio et 2 Kio réussis. Compression, tailles, nom, SHA-256, doublons, abandon et protection des fichiers existants contrôlés. Voir [MODULE3_PHASE3.md](MODULE3_PHASE3.md).
 
 ### 7.6 Phase 4 — Communication physique
 
-Non terminée : canal semi-duplex entre ordinateurs, ACK/NAK sonores, basculement émission/réception, temporisations réelles, retransmissions physiques, échos, câble et air.
+Le code semi-duplex, les ACK/NAK sonores et les temporisations sont implémentés.
+La validation physique entre ordinateurs, les retransmissions réellement
+observées, les échos, le câble et l'air restent à mesurer et consigner.
 
 ### 7.7 Phase 5 — Caractérisation du canal
 
@@ -450,15 +515,18 @@ J6/J7 exigent une démonstration ARQ puis un transfert par l'air d'un fichier de
 | E4 | Audio | `sounddevice.wait()` bloqué | Backend ne signale pas fin | Arrêt explicite après durée | `audio_io.py` | Résolu | Faible |
 | E5 | Audio | Écrêtage | Gain excessif | Détection persistante et volume limité | Tests audio | Résolu | Moyen |
 | E6 | Audio | Clic plein échelle | Pic de périphérique | Interpolation isolée | `modem_fsk.py` | Résolu | Moyen |
-| E7 | FSK | Porteuse absente | Mauvais verrouillage ou matériel | Préambule f1/start f0 | `recevoir.py` | Partiellement résolu | Élevé |
+| E7 | FSK | Faux verrouillage de porteuse | Une coïncidence f1→f0 ne prouve pas une trame | Vérifier les 32 bits de SYNC et départager les alignements par proximité de l'estimation | `recevoir.py`, test Bell 103 | Résolu logiciellement; air à valider | Élevé |
 | E8 | 8N1 | Stop/UTF-8 invalide | Bits erronés/trame tronquée | Contrôle strict/reprise | Tests robustesse | Résolu logiciel | Moyen |
-| E9 | FSK | Faux caractère en fin | Silence/résidu mal interprété | Silence final retiré | Tests réception robuste | Résolu | Moyen |
+| E9 | FSK | Faux caractère après la fin de trame | Échos de fin interprétés comme un nouveau start | Arrêt à la longueur FEC décodée et garde de silence; une vraie troncature reste une erreur | Tests réception robuste et émission | Résolu logiciellement | Moyen |
 | E10 | Canal | G8 faible en air | Hautes fréquences peu robustes | Profil expérimental séparé | Essai documenté | À vérifier | Élevé |
 | E11 | Canal | Échos/réverbérations | Canal réel non modélisé | Prétraitement futur; essais | Tests écho | Partiellement résolu | Élevé |
 | E12 | ARQ | Mauvais compte de doublon/octets | Mélange statistiques émetteur/récepteur | Séparer les compteurs | `test_arq.py` | Résolu | Faible |
-| E13 | ARQ | ARQ >5 tentatives | Absence de limite | Limite constante 5 | `test_abandon` | Résolu | Faible |
+| E13 | ARQ | ARQ configurable au-delà de 5 tentatives | `max_attempts` accepte tout entier ≥1 | Rejeter une valeur supérieure à 5 | `test_arq_refuse_un_plafond_superieur_a_cinq` | Non conforme; valeur par défaut conforme | Moyen |
 | E14 | Git | GitHub 403 | Droits distants | Vérifier authentification | — | À confirmer | Moyen |
 | E15 | Documentation | Valeurs contradictoires | Rapports anciens non vérifiés | Audit direct des fichiers | Rapport actuel | Résolu | Faible |
+| E16 | Audio | `Error querying device 12` | Index explicite indisponible ou périmé | Remonter une erreur contextualisée; utiliser `--liste-peripheriques` ou `device=None` | Test de sélection et d'erreur PortAudio simulée | Résolu logiciellement, matériel dépendant | Moyen |
+| E17 | FEC | Ancien flux binaire pris pour du Hamming | Tentative de décodage avant reconnaissance de MAGIC | Reconnaître d'abord les deux octets MAGIC; ensuite seulement propager les erreurs Hamming | Tests compatibilité sans FEC | Résolu | Moyen |
+| E18 | FEC | Longueur/fin de trame mal interprétée | Remplissage du conteneur confondu avec des bits Hamming ou queue de capture lue comme données | Masquer les quatre bits de remplissage et arrêter selon la longueur décodée | Tests longueur et remplissage | Résolu | Moyen |
 
 ## 9. Évolution des tests unitaires
 
@@ -469,16 +537,26 @@ J6/J7 exigent une démonstration ARQ puis un transfert par l'air d'un fichier de
 | Module 2 AWGN | 56 | Mesures 10 000 bits et graphes | Confirmé par le document |
 | Audit précédent | 87 | 8 fichiers de tests | Historique conservé |
 | Suite actuelle | 100 | 10 fichiers de tests ; mesures corrigées et fichiers complets inclus | Confirmé le 27/11/2026 |
+| Suite après corrections FEC/synchronisation | 126 | Compatibilité des anciens flux, longueur FEC, sélection audio, synchronisation | Confirmé le 30/11/2026 |
+| Audit de conformité G8 | 139 | 13 assertions explicites de conformité logicielle | 136 réussis; 3 échecs conformes aux écarts constatés |
 | Étapes 46,50,61,62,73,83,86 | À confirmer | Fonctionnalités non identifiées par des preuves versionnées | Historique non vérifiable |
 
 Commande exécutée : `python -m unittest discover -s tests -v`
 
-- Total : 100
-- Réussis : 100
-- Échecs : 0
+- Total : 139
+- Réussis : 136
+- Échecs : 3
+- Erreurs : 0
 - Ignorés : 0
-- Durée : 43,518 s
-- Date : 27 novembre 2026
+- Durée : 69,204 s
+- Date : 30 novembre 2026
+
+Les 3 échecs sont `test_arq_refuse_un_plafond_superieur_a_cinq`,
+`test_bande_occupee_theorique_officielle_800_hz` et
+`test_fec_peut_etre_desactive_pour_le_message_8n1`. Ils révèlent respectivement
+un dépassement permis du plafond ARQ, une valeur codée de 1000 Hz au lieu de
+800 Hz et l'absence de commutateur FEC. Le rapport détaillé par paramètre est
+[AUDIT_CONFORMITE_G8.md](AUDIT_CONFORMITE_G8.md).
 
 Tests restant à ajouter : ACK/NAK réellement audio, perte/duplication physique, temps réels, bande passante, S/B mesuré, TEB à distance et validation intergroupes.
 
@@ -678,6 +756,7 @@ Toutes les commandes dépendantes du matériel exigent PortAudio/Sounddevice et 
 | Énergie I/Q | Démodulation | Indépendante de phase | Simple/robuste | Synchronisation encore critique |
 | Trois profils | Conformité et expérimentation | Séparer officiel/acoustique/compatibilité | Évite les confusions | Interopérabilité à valider |
 | Stop-and-wait | Fiabilité | Simple à démontrer | Doublons gérables | Temps de transfert important |
+| Hamming(12,8) | FEC du format de message audio autonome | Corriger une erreur par octet; CRC après décodage | Correction légère | Hors format TLM-HDLC/ARQ |
 | Cinq tentatives | Limite ARQ | Évite boucle infinie | Abandon clair | Peut abandonner le fichier |
 | SHA-256 | Validation finale | Empreinte standard | Comparaison fiable | Ne fournit pas correction |
 | WAV bruts conservés | Audit | Preuve reproductible | Permet diagnostic | Gros fichiers/coordination |
@@ -708,21 +787,23 @@ Toutes les commandes dépendantes du matériel exigent PortAudio/Sounddevice et 
 |---|---|---|---|---|---|
 | 27/11/2026 | Audit intégral des fichiers, Git, tests, docs, CSV/WAV/PNG | Création de [RAPPORT_EVOLUTION_PROJET.md](./RAPPORT_EVOLUTION_PROJET.md); lien ajouté au README | 87 tests réussis | Confusion entre simulations et essais physiques corrigée | Finaliser intégration fichiers/audio physique |
 | 27/11/2026 | Timeouts/TEB corrigés, campagnes préservées, transfert complet simulé | `transfert_fichier.py`, tests, CLI, guide deux PC | 100 tests réussis ; nouvelle campagne à −6 dB : 20/20 contre 11/20 | Double timeout, comptage des bits et bilans d'abandon corrigés | Implémenter le canal ARQ audio semi-duplex |
+| 30/11/2026 | Audit logiciel complet de conformité G8 | [AUDIT_CONFORMITE_G8.md](AUDIT_CONFORMITE_G8.md), `tests/test_conformite_g8.py`, ce rapport | 139 tests; 136 réussis, 3 échecs, 69,204 s | Bande théorique, limite ARQ surchargeable, FEC non désactivable identifiées; aucune modification de production | Décider/appliquer les corrections proposées puis relancer la suite |
 
 ## 20. Reprendre le projet à partir de l'état actuel
 
 - **Projet :** transmettre un fichier 2 Ko maximum par voie acoustique entre deux ordinateurs et vérifier SHA-256.
 - **Paramètres :** G8 adresse `0x18`, 48 octets, f0/f1 `7400/7600 Hz`, 300 bauds, 48 kHz, CRC `0x1021/0xFFFF`, timeout 3 s, cinq tentatives.
 - **Architecture :** source → compression → découpage → HDLC/CRC → ARQ → CPFSK → canal → démodulation → reconstruction → décompression → SHA-256.
-- **Terminé :** module 1; émission/démodulation; 100 tests; mesures AWGN corrigées; transfert complet de fichiers ARQ/FSK simulé.
-- **Derniers résultats :** 100/100 tests; nouvelle campagne à −6 dB : ARQ 20/20 contre 11/20 sans retransmission ; fichiers jusqu'à 2 Kio reconstruits à l'identique en simulation.
-- **Problèmes :** stabilité air, S/B physique absent, carte canal incomplète, ACK/NAK physiques absents, aucun transfert de fichier ARQ entre deux PC implémenté.
-- **Phase actuelle :** phase 3 simulée terminée ; préparation de la phase 4 audio entre deux PC.
-- **Priorités :** P0 canal ARQ audio semi-duplex, transfert bout en bout entre deux PC, câble/air, J6/J7.
+- **Terminé logiciellement :** modules 1–3 simulés; réception 8N1 robuste; FEC Hamming(12,8)+CRC pour les messages audio autonomes; ARQ audio outillé avec tests simulés; transfert de fichier ARQ/FSK en simulation.
+- **Derniers résultats :** audit G8 : 139 tests exécutés, 136 réussis et 3 échecs de conformité (69,204 s); les 126 tests antérieurs étaient tous réussis. Les fichiers jusqu'à 2 Kio sont reconstruits à l'identique dans la simulation ARQ/FSK.
+- **Intégration des protections :** CRC est contrôlé après Hamming dans le format audio autonome; le chemin officiel HDLC/ARQ n'emploie pas Hamming; SHA-256 est comparé après reconstruction du transfert simulé, pas transporté par la FEC.
+- **Problèmes restants :** mesures S/B/TEB physiques, essais audio complets entre deux PC, preuve de retransmissions physiques et validation officielle J6/J7.
+- **Phase actuelle :** audit de conformité logiciel effectué; trois écarts ouverts (bande théorique, plafond d'essais surchargeable, FEC sans option off); validation physique non faite.
+- **Priorités :** examiner les corrections proposées dans [AUDIT_CONFORMITE_G8.md](AUDIT_CONFORMITE_G8.md), corriger puis tester sans changer les fréquences officielles; ensuite réaliser les essais documentés sur deux PC.
 - **Fichiers clés :** `config.py`, `source.py`, `trame.py`, `arq.py`, `modem_fsk.py`, `canal_fsk.py`, `audio_io.py`, `recevoir.py`, `emettre.py` et ce rapport.
 - **Première commande :** `python -m unittest discover -s tests -v`.
-- **Prochaine action concrète :** suivre le [guide deux PC](GUIDE_DEUX_PC.md) pour vérifier les trajets sonores A→B et B→A, puis implémenter le canal ARQ audio semi-duplex.
+- **Prochaine action concrète :** suivre le [guide deux PC](GUIDE_DEUX_PC.md), relever les périphériques avec `--liste-peripheriques`, puis consigner les essais A→B/B→A, les conditions, les pertes et les empreintes réellement mesurées.
 
 ## 21. Conclusion
 
-Le noyau numérique et les composants FSK/ARQ sont avancés et disposent de tests nombreux. Les mesures locales montrent que CRC, compression, reconstruction et boucles numériques sont fiables. Les résultats acoustiques ponctuels ne doivent pas être confondus avec une stabilité permanente. La phase 3 valide désormais le transfert complet de fichier en simulation locale. Le travail bloquant reste le canal ARQ audio entre les deux ordinateurs, les mesures physiques réelles et la validation officielle J6/J7.
+L'audit logiciel G8 valide plusieurs paramètres d'émission effectifs, le CRC, les trames et les mécanismes ARQ par défaut; il met aussi en évidence trois écarts reproduits par les tests. La suite actuelle n'est donc pas entièrement verte : 136 réussites et 3 échecs sur 139 tests. Aucun essai physique nouveau n'est revendiqué : le canal acoustique, les mesures réelles et la validation officielle J6/J7 restent à documenter.

@@ -1,5 +1,8 @@
 # Optimisation — protection contre les bruits extérieurs
 
+**Dernière actualisation : 30 novembre 2026.** Les fréquences officielles du
+profil G8 ne sont pas modifiées : f0/f1 restent 7400/7600 Hz.
+
 ## Audit et choix retenus
 
 Avant cette évolution, `modem_fsk.py` retirait déjà le continu, supprimait un
@@ -135,8 +138,10 @@ python recevoir.py --micro --duree 10 --device 3 --enregistrement mesures/optimi
 ```
 
 Répéter à 25 cm, 50 cm et 1 m, silencieux puis bruité (idéalement dix fois).
-Les métriques ARQ, débit utile et SHA-256 nécessitent encore le canal audio
-semi-duplex complet : elles ne sont pas déduites de la campagne FSK.
+La campagne FSK ci-dessus ne mesure pas ARQ, débit utile ni SHA-256 sur un lien
+acoustique. Depuis la phase 4, le canal audio semi-duplex et la vérification
+SHA-256 sont implémentés et testés avec des mocks/simulations; ces tests ne
+remplacent pas encore une validation sur deux PC.
 
 ## Phase 3 — faux préambules et validation physique préparée
 
@@ -169,13 +174,111 @@ python analyser_capture_physique.py capture.wav --profil G8 \
   --essai 1 --archiver
 ```
 
-Il n'y a toujours aucune nouvelle mesure physique, ni transfert de fichier
-ARQ audio semi-duplex, ni ACK/NAK sonore ou SHA-256 de fichier sur l'air. Les
-CSV et graphiques physiques de distance/retransmission ne sont donc pas
-fabriqués; ce sont les expériences restantes à réaliser sur deux PC.
+Cette phase de protection DSP n'apporte aucune nouvelle mesure physique. Le
+transfert de fichier ARQ audio semi-duplex, l'échange logiciel I/ACK/NAK et la
+vérification SHA-256 sont implémentés depuis la phase 4, mais testés avec des
+mocks ou en simulation seulement. Aucun ACK/NAK sonore ni SHA-256 de fichier
+sur l'air n'est revendiqué. Les CSV et graphiques physiques de
+distance/retransmission ne sont donc pas fabriqués; ces expériences restent à
+réaliser sur deux PC.
 
 L'outil a été exécuté sans archivage sur le WAV historique
 `mesures/module2/physique/air/test_local_recu.wav` : les trois modes le
 rejettent par « porteuse f1 suivie d'un start f0 introuvable ». Cette absence
 de faux message est un diagnostic reproductible du fichier existant, pas un
 nouvel essai de transmission.
+
+## Correctifs synchronisation, tramage et FEC — 30 novembre 2026
+
+### Verrouillage et motif de synchronisation
+
+Une transition porteuse f1 → start f0 seule peut correspondre à un faux
+verrouillage sur du bruit filtré. Les seuils de contraste/cohérence restent en
+place; si la voie de détection est assouplie, le récepteur vérifie ensuite le
+motif **complet de 32 bits** (`SYNC_BITS`), avec correspondance exacte. Plusieurs
+décalages voisins peuvent produire le même résultat de démodulation; en cas
+d'égalité, l'alignement retenu est celui le plus proche de l'estimation de
+départ de porteuse. Cette correction rétablit l'alignement logiciel Bell 103
+sans toucher à ses paramètres ni à ceux de G8.
+
+### Fin de trame, longueur et compatibilité Hamming
+
+Les nouveaux messages autonomes sont encadrés par MAGIC, version, longueur
+16 bits, charge utile et CRC-16. Chaque octet de ce corps est converti en un
+mot Hamming(12,8), stocké sur deux octets puis envoyé en 8N1. La longueur sur
+le fil vaut `2 × (7 + longueur_charge)` octets. Dès que les dix premiers
+octets protégés sont reçus, la longueur annoncée permet d'arrêter la lecture
+exactement à la fin de trame; les échos ou le silence final ne deviennent donc
+pas de nouveaux caractères. Une trame réellement tronquée ou un CRC invalide
+reste rejeté.
+
+Dans chaque paire d'octets, seuls 12 bits sont le mot Hamming; les quatre bits
+de poids fort du second octet sont du remplissage et sont masqués avant le
+calcul du syndrome. Le décodeur reconnaît d'abord les deux octets MAGIC :
+un ancien flux 8N1 ou un corps HDLC ne doit pas être interprété comme des mots
+Hamming. Après reconnaissance de MAGIC, une erreur Hamming non corrigeable,
+une longueur incohérente ou un CRC invalide reste une erreur explicite.
+
+### Frontières FEC, CRC, ARQ et SHA-256
+
+- **Format audio autonome :** CRC-16 est calculé sur l'en-tête et la charge
+  avant Hamming; à la réception, Hamming corrige d'abord les mots puis le CRC
+  valide le corps corrigé. Cela combine correction d'une erreur par octet et
+  détection des erreurs résiduelles.
+- **Protocole officiel TLM-HDLC/ARQ :** Hamming n'est pas appliqué. `trame.py`
+  conserve fanions, contrôle, longueur et CRC-16; `arq.py`/`canal_fsk.py`
+  continuent de transporter ces trames sans wrapper FEC. `transfert_audio.py`
+  conserve ce chemin HDLC/ARQ et ajoute l'empreinte SHA-256 de 32 octets à la
+  charge TLM1; le récepteur la vérifie après reconstruction. Le test de
+  construction HDLC sans FEC vérifie la séparation du protocole.
+- **SHA-256 du transfert simulé :** `transfert_fichier.py` compare les
+  empreintes après reconstruction ARQ/FSK. Ce chemin et le transfert audio
+  n'appellent pas `encoder_trame_protegee`; Hamming n'est donc pas intégré à
+  ARQ/SHA-256. La charge SHA-256 est bien prévue dans le code du transfert
+  audio, mais sa transmission physique n'est pas validée ici.
+- **Option FEC :** il n'y a pas de drapeau `fec=off` pour `signal_message` :
+  ce format de message audio utilise Hamming. Le chemin HDLC/ARQ reste le
+  chemin sans FEC. Les options `--protection off|basic|advanced` règlent le
+  prétraitement DSP et ne désactivent pas Hamming.
+
+### Périphériques audio
+
+Avec `device=None`, `audio_io.py` choisit un périphérique nommé `default
+source`/`default sink` si PortAudio expose cet alias; sinon il laisse
+PortAudio appliquer son périphérique par défaut. Un index explicite
+indisponible n'est pas remplacé automatiquement. Ainsi, `Error querying
+device 12` est remonté avec le rôle et l'index concernés; lancer
+`python recevoir.py --liste-peripheriques` ou `python emettre.py
+--liste-peripheriques` permet de vérifier les indices, ou omettre `--device`
+pour le défaut. La vérification utilise des périphériques simulés; aucun
+résultat matériel n'en est déduit.
+
+### Tests de régression et bilan
+
+Les neuf tests ciblés exécutés sont tous réussis :
+
+1. `test_faux_preambule_bruit_filtre_rejete`
+2. `test_bell103_troncature_silence_et_tramage_invalide`
+3. `test_bruit_avant_apres_et_silence_final_non_aligne`
+4. `test_hamming_corrige_une_erreur_par_mot`
+5. `test_crc_rejette_erreurs_multiples`
+6. `test_remplissage_hamming_bruite_n_empeche_pas_la_longueur`
+7. `test_longueur_fil_protege_et_flux_ancien_sans_fec`
+8. `test_trame_officielle_hdlc_reste_sans_hamming`
+9. `test_selection_automatique_et_erreur_device_12`
+
+Résultat ciblé : **9 réussis, 0 échec, 5,83 s**. La première exécution
+complète a révélé deux erreurs (alignement Bell 103 et flux binaire ancien);
+les corrections décrites plus haut les ont éliminées. Bilan final de
+`python -m unittest discover -s tests -v` : **126 tests réussis, 0 échec,
+0 erreur, 0 ignoré, 74,013 s**.
+
+La suite vérifie séparément Hamming+CRC, le décodage HDLC/CRC pour ARQ et le
+transfert simulé avec comparaison SHA-256. Le transport audio ajoute aussi le
+digest au paquet et le contrôle à la réception; cependant, il n'existe pas de
+test automatisé dédié au transfert fichier audio complet, et les tests audio
+existants emploient des périphériques simulés.
+
+Ces nombres sont des tests logiciels/simulations uniquement. Aucune mesure
+physique ni validation de transmission acoustique sur deux PC ou modification des
+fréquences G8 officielles n'est revendiquée.

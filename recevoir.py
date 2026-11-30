@@ -146,18 +146,19 @@ def recevoir_signal(signal, profil="G8", decoder_utf8=True, fe=FE, debug=False,
     taille = fe // p["R"]
     # L'estimation initiale peut être décalée de quelques échantillons,
     # surtout à 100 bauds. Chercher le meilleur alignement du mot connu.
-    meilleur_sync = (len(SYNC_BITS) + 1, debut)
+    meilleur_sync = (len(SYNC_BITS) + 1, 0, debut)
     for candidat in range(max(0, debut - taille // 2),
                            min(len(traite) - len(SYNC_BITS) * taille, debut + taille // 2) + 1):
         bits_sync, _, _, _ = demoduler(
             traite[candidat:candidat + len(SYNC_BITS) * taille], p["f0"], p["f1"], p["R"], fe,
             retourner_infos=True)
         erreurs_sync = sum(a != b for a, b in zip(bits_sync, SYNC_BITS))
-        if erreurs_sync < meilleur_sync[0]:
-            meilleur_sync = (erreurs_sync, candidat)
+        score_sync = (erreurs_sync, abs(candidat - debut))
+        if score_sync < meilleur_sync[:2]:
+            meilleur_sync = (*score_sync, candidat)
     if meilleur_sync[0] == 0:
         synchronisation_robuste = True
-        debut = meilleur_sync[1] + len(SYNC_BITS) * taille
+        debut = meilleur_sync[2] + len(SYNC_BITS) * taille
     limite_octets = (2 * (7 + octets_attendus) if synchronisation_robuste
                      and octets_attendus is not None else octets_attendus)
     if debug:

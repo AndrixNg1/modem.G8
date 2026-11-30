@@ -3,10 +3,12 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from protection_trame import SYNC_BITS, decoder_trame_protegee, encoder_trame_protegee
+from protection_trame import (SYNC_BITS, decoder_trame_protegee,
+    encoder_trame_protegee, longueur_fil_protege)
 from emettre import signal_message
 from modem_fsk import ajouter_bruit
 from recevoir import recevoir_signal
+from trame import analyser_corps, construire_trame
 
 
 class TestProtectionTrame(unittest.TestCase):
@@ -32,6 +34,16 @@ class TestProtectionTrame(unittest.TestCase):
         wire[1] |= 0x80  # bit de remplissage, hors des 12 bits de Hamming
         charge, _ = decoder_trame_protegee(wire)
         self.assertEqual(charge, b"BONJOUR G8")
+
+    def test_longueur_fil_protege_et_flux_ancien_sans_fec(self):
+        wire = encoder_trame_protegee(b"BONJOUR G8")
+        self.assertEqual(longueur_fil_protege(wire[:10]), len(wire))
+        self.assertIsNone(decoder_trame_protegee(bytes(range(256))))
+
+    def test_trame_officielle_hdlc_reste_sans_hamming(self):
+        frame = construire_trame(0x18, 0, b"G8")
+        self.assertEqual(analyser_corps(frame[1:-1])["donnees"], b"G8")
+        self.assertIsNone(decoder_trame_protegee(frame))
 
     def test_trame_protegee_recue_avec_bruit_modere(self):
         signal, _, _ = signal_message("BONJOUR G8", "G8_acoustique")

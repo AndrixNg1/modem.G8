@@ -48,6 +48,22 @@ class TestAudioPhysique(unittest.TestCase):
             audio_io.enregistrer(.001,device=None)
             with self.assertRaisesRegex(RuntimeError,"aucun canal entrée"): audio_io.enregistrer(.001,device="1")
             with self.assertRaisesRegex(RuntimeError,"introuvable"): audio_io.enregistrer(.001,device="inexistant")
+
+    def test_selection_automatique_et_erreur_device_12(self):
+        class FauxDefaults(FauxSD):
+            def query_devices(self,device=None):
+                infos=[
+                    {"name":"default source","max_input_channels":1,"max_output_channels":0,"default_samplerate":48000},
+                    {"name":"default sink","max_input_channels":0,"max_output_channels":1,"default_samplerate":48000},
+                ]
+                if device == 12: raise RuntimeError("Error querying device 12")
+                return infos if device is None else infos[device]
+        with patch("audio_io._sd",return_value=FauxDefaults()):
+            self.assertEqual(audio_io.verifier_peripherique(None,entree=True),0)
+            self.assertEqual(audio_io.verifier_peripherique(None,entree=False),1)
+            with self.assertRaisesRegex(RuntimeError,"Error querying device 12"):
+                audio_io.verifier_peripherique(12,entree=True)
+
     def test_erreurs_audio_et_wav_compatible(self):
         with self.assertRaises(ValueError): audio_io.jouer(np.array([1.]),volume=1)
         signal,_,p=signal_message("BONJOUR G8")

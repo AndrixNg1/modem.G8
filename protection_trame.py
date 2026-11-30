@@ -57,17 +57,31 @@ def encoder_trame_protegee(donnees):
 def decoder_trame_protegee(octets):
     """Retourne charge et nombre de corrections, ou ``None`` si format ancien."""
     x = bytes(octets)
-    if len(x) < 2 or len(x) % 2:
+    if len(x) < 4 or len(x) % 2:
         return None
-    corrige, corrections = bytearray(), 0
-    for bas, haut in zip(x[::2], x[1::2]):
+
+    def decoder_mot(index):
+        bas, haut = x[index * 2:index * 2 + 2]
         # Seuls 12 bits portent le mot Hamming; les quatre bits hauts du
         # second octet sont du remplissage. Ils peuvent être altérés par le
         # canal sans changer le mot et ne doivent pas faire perdre l'en-tête.
-        octet, modifie = _decoder_hamming(bas | (haut & 0x0f) << 8)
-        corrige.append(octet); corrections += int(modifie)
-    if not corrige.startswith(MAGIC):
+        return _decoder_hamming(bas | (haut & 0x0f) << 8)
+
+    # Les anciens flux 8N1 ne sont pas des mots Hamming. Ne traiter comme FEC
+    # qu'un préfixe décodable correspondant effectivement au marqueur.
+    try:
+        premier, corrige_premier = decoder_mot(0)
+        second, corrige_second = decoder_mot(1)
+    except ValueError:
         return None
+    if bytes((premier, second)) != MAGIC:
+        return None
+    corrige = bytearray((premier, second))
+    corrections = int(corrige_premier) + int(corrige_second)
+    for index in range(2, len(x) // 2):
+        octet, modifie = decoder_mot(index)
+        corrige.append(octet)
+        corrections += int(modifie)
     if len(corrige) < 7 or corrige[2] != VERSION:
         raise ValueError("Version de trame protégée non prise en charge")
     longueur = int.from_bytes(corrige[3:5], "big")
