@@ -8,6 +8,7 @@ from config import FE, PROFILS, profil as profil_config
 from modem_fsk import moduler
 from trame import octet_vers_bits_8N1
 from audio_io import jouer, formater_peripheriques
+from protection_trame import SYNC_BITS, encoder_trame_protegee
 
 ANNONCE_SECONDES = .3
 # L'arrêt d'un flux audio peut couper les derniers échantillons.  Cette garde
@@ -18,22 +19,27 @@ def profils(nom="G8"):
     return profil_config(nom)
 
 def encoder_message(message):
-    """UTF-8; chaque octet est encodé 8N1, LSB first (10 bits/octet)."""
-    return [bit for octet in message.encode("utf-8") for bit in octet_vers_bits_8N1(octet)]
+    """UTF-8/bytes ; chaque octet est encodé 8N1, LSB first."""
+    octets = message.encode("utf-8") if isinstance(message, str) else bytes(message)
+    return [bit for octet in octets for bit in octet_vers_bits_8N1(octet)]
 
 def _avec_annonce(donnees, p, duree=None):
-    """Allonge seulement la porteuse ; ne ralentit ni ne répète le message."""
+    """Porteuse, synchronisation connue et données 8N1 protégées."""
     annonce_bits = int(p["annonce_secondes"] * p["R"])
     if duree is not None:
         if not math.isfinite(duree) or duree <= 0:
             raise ValueError("La durée doit être positive et finie")
         garde_bits = int(p["garde_fin_secondes"] * p["R"])
-        annonce_bits = max(annonce_bits, math.ceil(duree * p["R"]) - len(donnees) - garde_bits)
-    return [1] * annonce_bits + donnees
+        annonce_bits = max(annonce_bits, math.ceil(duree * p["R"]) - len(donnees)
+                           - len(SYNC_BITS) - garde_bits)
+    return [1] * annonce_bits + SYNC_BITS + donnees
 
 def signal_message(message, profil="G8", duree=None):
     p = profils(profil)
-    bits = _avec_annonce(encoder_message(message), p, duree)
+    # La redondance est appliquée avant 8N1 afin que start/stop restent des
+    # symboles physiques explicites et que le CRC valide la charge originale.
+    donnees = encoder_message(encoder_trame_protegee(message.encode("utf-8")))
+    bits = _avec_annonce(donnees, p, duree)
     signal = moduler(bits, p["f0"], p["f1"], p["R"], p["fe"])
     return signal, bits, p
 

@@ -9,11 +9,14 @@ from config import FE, PROFILS
 from emettre import profils
 from modem_fsk import (
     energie,
+    demoduler,
     estimer_seuil_activite,
     pretraiter_signal,
     synchroniser_porteuse,
 )
 from audio_io import enregistrer, formater_peripheriques
+from trame import octet_vers_bits_8N1
+from protection_trame import SYNC_BITS, decoder_trame_protegee, longueur_fil_protege
 
 
 def lire_wav(chemin):
@@ -41,11 +44,12 @@ def _mesurer_symbole(signal, debut, periode, f0, f1, fe):
     return e0, e1, (e1 - e0) / (e0 + e1 + np.finfo(float).eps)
 
 
-def _ajuster_caractere(signal, centre, periode_nominale, f0, f1, fe, seuil, rayon=3):
+def _ajuster_caractere(signal, centre, periode_nominale, f0, f1, fe, seuil, rayon=3,
+                       periode_fixee=False):
     """Ajuste la phase et la période locale sur les bits start/stop et données."""
     # La plage ±4 % couvre les échos et la dérive d'horloge, mais le score
     # pénalise fortement ses extrêmes pour ne pas accumuler un faux recalage.
-    variation = max(2, round(periode_nominale * .04))
+    variation = 0 if periode_fixee else max(2, round(periode_nominale * .04))
     meilleur = None
     for periode in range(periode_nominale - variation, periode_nominale + variation + 1):
         if periode <= 0:
@@ -116,12 +120,46 @@ def recevoir_signal(signal, profil="G8", decoder_utf8=True, fe=FE, debug=False,
     if debug:
         print(f"Protection={protection}; prétraitement {p['nom']}: RMS bas de référence={bruit:.6g}, "
               f"seuil porteuse={seuil:.6g}; WAV brut conservé.", file=sys.stderr)
-    debut = synchroniser_porteuse(
-        # L'émetteur annonce chaque trame avec f1. Exiger une large
-        # part de ce préambule empêche une brève
-        # fluctuation f0 au milieu de l'annonce d'être prise pour un start.
-        traite, p["f0"], p["f1"], p["R"], fe,
-        min_porteuse_bits=max(1, round(.75 * p["annonce_secondes"] * p["R"])))
+    min_porteuse = max(1, round(.75 * p["annonce_secondes"] * p["R"]))
+    try:
+        debut = synchroniser_porteuse(
+            traite, p["f0"], p["f1"], p["R"], fe,
+            min_porteuse_bits=min_porteuse)
+        synchronisation_sensible = False
+    except ValueError as strict_exc:
+        # Le mot SYNC connu, vérifié juste après, permet de relâcher la
+        # détection de porteuse dans un bruit modéré sans accepter une trame
+        # dès cette étape. Les seuils stricts restent prioritaires.
+        try:
+            debut = synchroniser_porteuse(
+                traite, p["f0"], p["f1"], p["R"], fe,
+                min_porteuse_bits=min_porteuse,
+                contraste_min=1.5, coherence_min=3.0, mot_sync=SYNC_BITS)
+            synchronisation_sensible = True
+        except ValueError:
+            raise strict_exc
+    debut_porteuse = debut
+    # Les émissions nouvelles portent une alternance puis un mot connu.  Cette
+    # corrélation logique élimine les verrouillages qui imiteraient seulement
+    # la transition f1 -> f0. Les anciens WAV restent recevables.
+    synchronisation_robuste = False
+    taille = fe // p["R"]
+    # L'estimation initiale peut être décalée de quelques échantillons,
+    # surtout à 100 bauds. Chercher le meilleur alignement du mot connu.
+    meilleur_sync = (len(SYNC_BITS) + 1, debut)
+    for candidat in range(max(0, debut - taille // 2),
+                           min(len(traite) - len(SYNC_BITS) * taille, debut + taille // 2) + 1):
+        bits_sync, _, _, _ = demoduler(
+            traite[candidat:candidat + len(SYNC_BITS) * taille], p["f0"], p["f1"], p["R"], fe,
+            retourner_infos=True)
+        erreurs_sync = sum(a != b for a, b in zip(bits_sync, SYNC_BITS))
+        if erreurs_sync < meilleur_sync[0]:
+            meilleur_sync = (erreurs_sync, candidat)
+    if meilleur_sync[0] == 0:
+        synchronisation_robuste = True
+        debut = meilleur_sync[1] + len(SYNC_BITS) * taille
+    limite_octets = (2 * (7 + octets_attendus) if synchronisation_robuste
+                     and octets_attendus is not None else octets_attendus)
     if debug:
         print(f"Porteuse f1 détectée; début estimé du start={debut} "
               f"({debut / fe:.6f} s).", file=sys.stderr)
@@ -141,7 +179,9 @@ def recevoir_signal(signal, profil="G8", decoder_utf8=True, fe=FE, debug=False,
         # démonstration connu), jamais une aide à la synchronisation ni à une
         # décision de bit. Elle évite d'interpréter la réverbération suivant
         # une fin de message déjà intégralement validée.
-        if octets_attendus is not None and len(octets) >= octets_attendus:
+        if synchronisation_robuste and limite_octets is None:
+            limite_octets = longueur_fil_protege(octets)
+        if limite_octets is not None and len(octets) >= limite_octets:
             break
         centre = round(position)
         restant = len(traite) - centre
@@ -161,14 +201,28 @@ def recevoir_signal(signal, profil="G8", decoder_utf8=True, fe=FE, debug=False,
                     f"{max(0, restant)} échantillons après le début du bit de start")
             break
 
+        # Dans la nouvelle trame, le mot de synchronisation fournit déjà une
+        # horloge précise. Garder une période fixe évite que l'optimisation
+        # locale fasse dériver artificiellement les 34 octets FEC. Une large
+        # recherche de phase suit néanmoins une dérive réelle entre appareils.
         ajuste = _ajuster_caractere(
-            traite, centre, round(periode_estimee), p["f0"], p["f1"], fe, seuil)
+            traite, centre,
+            periode_nominale if synchronisation_robuste else round(periode_estimee),
+            p["f0"], p["f1"], fe, seuil,
+            rayon=max(3, round(.20 * periode_nominale)) if synchronisation_robuste else 3,
+            periode_fixee=synchronisation_robuste)
         if ajuste is None:
             if _start_actif(traite, centre, periode_nominale, p["f0"], p["f1"], fe, seuil):
                 raise ValueError(
                     f"Transmission tronquée avant le caractère {caracteres + 1}: "
                     f"{max(0, restant)} échantillons après le début du bit de start")
             break
+        if (synchronisation_robuste and limite_octets is not None
+                and len(octets) + 1 == limite_octets
+                and abs(ajuste["debut"] - centre) > max(8, round(.03 * periode_nominale))):
+            raise ValueError(
+                f"Transmission tronquée avant le caractère {caracteres + 1}: "
+                "fin de symbole artificiellement avancée")
         # Un start doit être franchement f0. Le seuil historique -0,05
         # laissait les échos de la garde f1 créer de faux caractères après le
         # dernier stop valide; -0,15 conserve les starts mesurés et rejette
@@ -230,8 +284,11 @@ def recevoir_signal(signal, profil="G8", decoder_utf8=True, fe=FE, debug=False,
         octet = sum(bits[i + 1] << i for i in range(8))
         octets.append(octet)
         niveaux_starts_valides.append(ajuste["niveau_start"])
-        periode_estimee = (periode_estimee * (caracteres - 1) + ajuste["periode"]) / caracteres
-        position = ajuste["debut"] + 10 * periode_estimee
+        if synchronisation_robuste:
+            position = ajuste["debut"] + 10 * periode_nominale
+        else:
+            periode_estimee = (periode_estimee * (caracteres - 1) + ajuste["periode"]) / caracteres
+            position = ajuste["debut"] + 10 * periode_estimee
 
     if not caracteres:
         raise ValueError("Porteuse détectée mais aucun caractère 8N1 complet trouvé")
@@ -241,6 +298,17 @@ def recevoir_signal(signal, profil="G8", decoder_utf8=True, fe=FE, debug=False,
             + " | ".join(erreurs_tramage)
         )
 
+    trame_protegee = decoder_trame_protegee(octets)
+    corrections_fec = 0
+    if trame_protegee is not None:
+        octets, corrections_fec = trame_protegee
+        # L'API expose les bits de la charge utile, jamais les redondances.
+        bits_recus = [bit for octet in octets for bit in octet_vers_bits_8N1(octet)]
+    elif synchronisation_robuste:
+        # Une émission ayant présenté le mot de synchronisation doit se
+        # terminer par une trame FEC+CRC complète; ne jamais la livrer comme
+        # un ancien flux 8N1 après une coupure.
+        raise ValueError("Transmission tronquée ou trame protégée invalide")
     texte = None
     if decoder_utf8:
         try:
@@ -251,7 +319,8 @@ def recevoir_signal(signal, profil="G8", decoder_utf8=True, fe=FE, debug=False,
                   for e0, e1 in energies_recues)
     return {
         "profil": p["nom"],
-        "debut_echantillon": debut,
+        "debut_echantillon": debut_porteuse,
+        "debut_donnees": debut,
         "fin_echantillon": round(position),
         "debits_caracteres": debuts_caracteres,
         "bits": bits_recus,
@@ -260,6 +329,9 @@ def recevoir_signal(signal, profil="G8", decoder_utf8=True, fe=FE, debug=False,
         "confiances": [abs(e1 - e0) / (e0 + e1 + np.finfo(float).eps)
                         for e0, e1 in energies_recues],
         "avertissements": avertissements,
+        "synchronisation_robuste": synchronisation_robuste,
+        "synchronisation_sensible": synchronisation_sensible,
+        "corrections_fec": corrections_fec,
         "protection": protection_infos,
         "octets": bytes(octets),
         "texte": texte,

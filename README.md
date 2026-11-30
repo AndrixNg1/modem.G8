@@ -102,6 +102,16 @@ passe-bande historique et est le défaut; `advanced` ajoute uniquement la
 neutralisation prudente des clics isolés. Les détails, résultats AWGN
 reproductibles et limites sont dans [OPTIMISATION_PROTECTION_SIGNAL.md](docs/OPTIMISATION_PROTECTION_SIGNAL.md).
 
+## Trame acoustique renforcée
+
+Les nouvelles émissions ajoutent après la porteuse un motif alterné et un mot
+de synchronisation connu. La charge UTF-8 est encadrée par longueur et CRC-16,
+puis chaque octet est codé Hamming(12,8). Le récepteur corrige ainsi une erreur
+de bit par octet; le CRC refuse les erreurs résiduelles. Le résultat de
+`recevoir_signal` expose `corrections_fec`. Le coût est approximativement un
+doublement du volume envoyé, assumé ici en faveur de la fiabilité. Les WAV
+historiques sans ce format restent recevables.
+
 ```bash
 python recevoir.py capture.wav --profil G8 --protection basic
 python mesures_protection_signal.py --essais 20

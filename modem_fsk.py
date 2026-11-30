@@ -113,7 +113,8 @@ def _energies_glissantes(signal, f, fe, taille):
     return np.abs(sommes) ** 2
 
 
-def synchroniser_porteuse(signal, f0, f1, R, fe=FE, min_porteuse_bits=1):
+def synchroniser_porteuse(signal, f0, f1, R, fe=FE, min_porteuse_bits=1,
+                          contraste_min=3.0, coherence_min=8.0, mot_sync=None):
     """Trouve le premier start `0` après une porteuse `1`, même avec silence.
 
     Les fenêtres sont balayées échantillon par échantillon, donc le début du
@@ -136,13 +137,13 @@ def synchroniser_porteuse(signal, f0, f1, R, fe=FE, min_porteuse_bits=1):
     cumul_puissance = np.concatenate(([0.0], np.cumsum(puissance)))
     energie_fenetre = cumul_puissance[taille:] - cumul_puissance[:-taille]
     coherence = (e0 + e1) / (energie_fenetre + np.finfo(float).eps)
-    coherence_min = 8.0
+    if contraste_min <= 0 or coherence_min <= 0:
+        raise ValueError("Seuils de synchronisation strictement positifs requis")
     q10, q90 = np.quantile(niveau, (.10, .90))
     seuil = max(q10 * .25, np.finfo(float).eps)
     # Un pur sinus FSK nominal garde un rapport voisin de 6 avec 160
     # échantillons/bit; 3 laisse une marge aux échos et gains inégaux tout en
     # rejetant les étroites coïncidences observées dans le bruit filtré.
-    contraste_min = 3.0
     candidats = np.flatnonzero((e0 > contraste_min * e1) & (niveau > seuil)
                               & (coherence > coherence_min))
     for candidat in candidats:
@@ -183,8 +184,18 @@ def synchroniser_porteuse(signal, f0, f1, R, fe=FE, min_porteuse_bits=1):
                 erreurs.append(erreur)
             minimum = min(erreurs)
             tol = max(np.finfo(float).eps, abs(minimum) * 1e-5)
-            return int(debuts_fines[next(i for i, err in enumerate(erreurs)
-                                          if err <= minimum + tol)])
+            resultat = int(debuts_fines[next(i for i, err in enumerate(erreurs)
+                                             if err <= minimum + tol)])
+            # Les seuils relâchés sont utilisables uniquement si une signature
+            # complète connue confirme ce verrouillage. Sans cela, du bruit
+            # peut présenter brièvement une alternance f1/f0 convaincante.
+            if mot_sync is not None:
+                attendu = list(mot_sync)
+                recu = demoduler(x[resultat:resultat + len(attendu) * taille],
+                                  f0, f1, R, fe)
+                if recu != attendu:
+                    continue
+            return resultat
     raise ValueError("Porteuse f1 suivie d'un bit de start f0 introuvable")
 
 
