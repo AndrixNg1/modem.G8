@@ -9,12 +9,25 @@ préambule, démodule, valide HDLC/CRC, puis émet un ACK ou NAK dans une fenêt
 audio distincte. Le pair émetteur n'écoute qu'après sa lecture : il n'y a pas
 de traitement simultané de sa propre émission.
 
+L'entrée reste ouverte pendant la session. Les lectures sont découpées en
+blocs courts (au plus 100 ms) et accumulées dans un tampon borné, assez grand
+pour une trame HDLC complète du profil sélectionné. Les fragments sont gardés
+jusqu'à validation du SYNC, des fanions et du CRC; seule la portion effectivement
+traitée est consommée. Une trame complète est traitée au bloc suivant, sans
+attendre la fin d'une fenêtre longue. Le silence n'entraîne pas de NAK; une
+trame complète avec CRC/HDLC invalide en entraîne un. Les transmissions
+tronquées restent incomplètes et n'obtiennent pas de NAK automatique.
+
 États journalisés : `IDLE`, `TRANSMISSION_I`, `ATTENTE_ACK`, `RECEPTION_I`,
 `VALIDATION_CRC`, `EMISSION_ACK`, `EMISSION_NAK`, `RETRANSMISSION`, `TERMINE`
 et `ABANDON`. Les temps sont monotones; le timeout et cinq tentatives restent
 ceux d'`arq.py` (3 s, 5). Après la dernière trame, le récepteur reste à
 l'écoute pendant une garde afin de réacquitter une retransmission causée par
-la perte du dernier ACK.
+la perte du dernier ACK. Le tableau ARQ sépare émission, bascule, écoute,
+traitement, attente résiduelle réellement effectuée, durée monotone totale et
+durée simulée. La fenêtre d'écoute qui a déjà attendu trois secondes n'est pas
+comptée une seconde fois par l'ARQ; les statistiques d'octets reçus par un pair
+distant ne sont pas estimées depuis un récepteur local fictif.
 
 Le fichier est transporté sous la forme `TLM1 + données + SHA-256(32 octets)`
 dans les blocs ARQ. Le SHA est donc lui-même transporté par le son. Le fichier
@@ -70,7 +83,14 @@ microphone réelle (pas un monitor de sortie).
 
 ## Validation et limites
 
-Les tests sont des simulations par mocks audio : CPFSK/HDLC, ACK sonore,
-protection, basculement et saturation sont couverts. Ils ne prouvent pas la
-latence PulseAudio, le routage des périphériques, les échos ou la réussite
-entre deux ordinateurs. Aucun essai physique n'est déclaré dans ce dépôt.
+Le timeout officiel est de 3 secondes. Une autre valeur ne s'emploie que
+comme réglage expérimental explicite (`--experimental-timeout`, alias historique
+`--timeout`).
+
+Les tests comprennent des mocks des flux audio, le réassemblage de trames
+fragmentées avec décalages aléatoires, ainsi qu'un transfert simulé bout en
+bout par modulation/démodulation et blocs. TXT, PNG, ZIP et BIN, les pertes,
+NAK, CRC invalide, trame partielle, doublons, adresse incorrecte, abandon et
+SHA-256 avant écriture sont couverts. Ils ne prouvent pas la latence
+PulseAudio, le routage des périphériques, les échos ou la réussite entre deux
+ordinateurs. Aucun essai physique n'est déclaré dans ce dépôt.

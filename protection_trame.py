@@ -93,15 +93,41 @@ def decoder_trame_protegee(octets):
     return bytes(corrige[5:-2]), corrections
 
 
+def reconnaitre_trame_protegee(octets):
+    """Reconnaît le MAGIC Hamming dès ses deux mots, sans inférer sa longueur."""
+    x = bytes(octets)
+    if len(x) < 4:
+        return None
+    try:
+        prefixe = bytes(
+            _decoder_hamming(x[i * 2] | ((x[i * 2 + 1] & 0x0f) << 8))[0]
+            for i in range(2)
+        )
+    except ValueError:
+        return False
+    return prefixe == MAGIC
+
+
 def longueur_fil_protege(octets):
     """Longueur totale sur le fil, dès que l'en-tête FEC est disponible."""
     x = bytes(octets)
     if len(x) < 10:
         return None
+    if reconnaitre_trame_protegee(x) is not True:
+        return None
     corrige = bytearray()
-    for bas, haut in zip(x[:10:2], x[1:10:2]):
-        octet, _ = _decoder_hamming(bas | (haut & 0x0f) << 8)
-        corrige.append(octet)
-    if not corrige.startswith(MAGIC) or corrige[2] != VERSION:
+    try:
+        for bas, haut in zip(x[:4:2], x[1:4:2]):
+            octet, _ = _decoder_hamming(bas | (haut & 0x0f) << 8)
+            corrige.append(octet)
+    except ValueError:
+        return None
+    try:
+        for bas, haut in zip(x[4:10:2], x[5:10:2]):
+            octet, _ = _decoder_hamming(bas | (haut & 0x0f) << 8)
+            corrige.append(octet)
+    except ValueError:
+        return None
+    if corrige[2] != VERSION:
         return None
     return 2 * (7 + int.from_bytes(corrige[3:5], "big"))

@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 import sys
 from unittest.mock import patch
 import numpy as np
@@ -22,9 +23,21 @@ class FauxSD:
         return infos
     def check_input_settings(self,**kw): return None
     def check_output_settings(self,**kw): return None
-    def play(self,x,fe,device=None): self.joue=(x,fe,device)
-    def rec(self,n,**kw): return np.zeros((n,1),np.float32)
-    def wait(self): return None
+    class _OutputStream:
+        def __init__(self,outer,**kw): self.outer=outer; self.frames=[]; self.device=kw["device"]
+        def start(self): pass
+        def write(self,x): self.frames.append(x.copy())
+        def stop(self): pass
+        def close(self): self.outer.joue=np.concatenate(self.frames).reshape(-1),None,self.device
+    class _InputStream:
+        def __init__(self,outer,callback,**kw): self.outer=outer; self.callback=callback; self.blocksize=kw["blocksize"]; self.device=kw["device"]
+        def start(self):
+            self.outer.enregistre=self.device
+            self.callback(np.zeros((self.blocksize,1),np.float32),self.blocksize,None,None)
+        def stop(self): pass
+        def close(self): pass
+    def OutputStream(self,**kw): return self._OutputStream(self,**kw)
+    def InputStream(self,**kw): return self._InputStream(self,**kw)
 
 class TestAudioPhysique(unittest.TestCase):
     def test_stats_et_ecretage(self):
@@ -35,8 +48,33 @@ class TestAudioPhysique(unittest.TestCase):
         with patch("audio_io._sd",return_value=faux):
             self.assertEqual(audio_io.lister_peripheriques()[0]["name"],"mock")
             self.assertIn("entrée=1",audio_io.formater_peripheriques())
-            self.assertEqual(audio_io.jouer(np.array([.5,-.5]),device="mock")["amplitude_max"],.5)
+            stats_lecture=audio_io.jouer(np.array([.5,-.5]),device="mock")
+            self.assertEqual(stats_lecture["amplitude_max"],.5)
+            self.assertEqual(stats_lecture["echantillons_emis"],2)
             x,stats=audio_io.enregistrer(.001,device="mock"); self.assertEqual(len(x),48); self.assertEqual(stats["amplitude_max"],0)
+            self.assertEqual(stats["echantillons_demandes"],48)
+            self.assertGreaterEqual(stats["echantillons_recus"],48)
+
+    def test_acquisition_bornee_signale_timeout_et_overflow(self):
+        class SansDonnees(FauxSD):
+            class _InputStream(FauxSD._InputStream):
+                def start(self):
+                    self.outer.enregistre=self.device
+        with patch("audio_io._sd",return_value=SansDonnees()):
+            with audio_io.FluxEntreeAudio(device="mock") as flux:
+                with self.assertRaisesRegex(RuntimeError,"0/48"):
+                    flux.lire(48,timeout=.01)
+
+        class Debordement(FauxSD):
+            class _InputStream(FauxSD._InputStream):
+                def start(self):
+                    self.callback(np.zeros((self.blocksize,1),np.float32),self.blocksize,
+                                  None,SimpleNamespace(input_overflow=True))
+        with patch("audio_io._sd",return_value=Debordement()):
+            with audio_io.FluxEntreeAudio(device="mock") as flux:
+                with self.assertRaisesRegex(RuntimeError,"overflow"):
+                    flux.lire(48,timeout=.01)
+                self.assertEqual(flux.overflows,1)
     def test_normalisation_indices_noms_et_defaut(self):
         self.assertEqual(audio_io.normaliser_peripherique("15"),15)
         self.assertEqual(audio_io.normaliser_peripherique(" USB Audio "),"USB Audio")

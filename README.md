@@ -1,7 +1,7 @@
 # Modem acoustique G8 — modules 1 à 3
 UNH · Télématique L3 · Ass. Nathan MBAYO · 2026–2027
 
-Préparation des données, CPFSK, réception audio et ARQ. Le transfert complet de fichiers jusqu'à 2 Kio est maintenant intégré en simulation locale ; le canal ARQ audio entre deux PC reste à implémenter.
+Préparation des données, CPFSK, réception audio et ARQ. Le transfert de fichiers jusqu'à 2 Kio et le canal ARQ audio semi-duplex sont implémentés et testés en simulation/blocs et avec des mocks. Aucune validation physique entre deux PC n'est revendiquée.
 
 ## Fichiers à remettre
 
@@ -91,9 +91,8 @@ python graphiques_module3.py
 ```
 
 Voir la [phase 3](docs/MODULE3_PHASE3.md) et le [guide pratique pour deux PC](docs/GUIDE_DEUX_PC.md).
-**Aucun réseau commun n'est nécessaire pour les essais acoustiques.** Le guide
-donne les commandes du premier test sonore et distingue celui-ci d'un transfert
-de fichier avec ACK/NAK audio, encore à implémenter.
+**Aucun réseau commun n'est nécessaire pour les essais acoustiques.** Le guide distingue le test sonore direct du transfert logiciel ARQ audio, dont
+la validation physique ACK/NAK reste à effectuer.
 
 ## Protection contre le bruit
 
@@ -102,15 +101,20 @@ passe-bande historique et est le défaut; `advanced` ajoute uniquement la
 neutralisation prudente des clics isolés. Les détails, résultats AWGN
 reproductibles et limites sont dans [OPTIMISATION_PROTECTION_SIGNAL.md](docs/OPTIMISATION_PROTECTION_SIGNAL.md).
 
-## Trame acoustique renforcée
+## Emission 8N1 historique et FEC optionnelle
 
-Les nouvelles émissions ajoutent après la porteuse un motif alterné et un mot
-de synchronisation connu. La charge UTF-8 est encadrée par longueur et CRC-16,
-puis chaque octet est codé Hamming(12,8). Le récepteur corrige ainsi une erreur
-de bit par octet; le CRC refuse les erreurs résiduelles. Le résultat de
-`recevoir_signal` expose `corrections_fec`. Le coût est approximativement un
-doublement du volume envoyé, assumé ici en faveur de la fiabilité. Les WAV
-historiques sans ce format restent recevables.
+Par défaut, `emettre.py` transmet les octets en 8N1 historique, sans Hamming ni
+encapsulation propriétaire. Le mode renforcé reste disponible explicitement :
+
+```bash
+python emettre.py "message" --profil G8 --fec hamming
+python emettre.py "message" --profil G8 --fec off
+```
+
+Le format Hamming(12,8) encapsule le texte avec longueur et CRC-16, corrige au
+plus une erreur par mot et laisse le CRC rejeter les erreurs résiduelles. La
+réception reconnait les anciens flux 8N1 et le format renforcé. Cette FEC ne
+s'insère pas dans TLM-HDLC/ARQ.
 
 ```bash
 python recevoir.py capture.wav --profil G8 --protection basic
@@ -134,9 +138,11 @@ python analyser_capture_physique.py capture.wav --profil G8 --reference "message
 
 ## ARQ audio semi-duplex
 
-Le transfert audio entre deux PC est disponible via [transfert_audio.py](transfert_audio.py).
+Le logiciel de transfert audio est disponible via [transfert_audio.py](transfert_audio.py).
 Les commandes exactes, l'architecture, la convention SHA-256 et les limites
 matérielles sont dans [CANAL_ARQ_PHYSIQUE.md](docs/CANAL_ARQ_PHYSIQUE.md).
+Les tests simulés ne valident pas les périphériques, le canal acoustique ni
+les retransmissions physiques.
 
 ## Validation en séance
 

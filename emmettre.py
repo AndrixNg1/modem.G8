@@ -34,11 +34,16 @@ def _avec_annonce(donnees, p, duree=None):
                            - len(SYNC_BITS) - garde_bits)
     return [1] * annonce_bits + SYNC_BITS + donnees
 
-def signal_message(message, profil="G8", duree=None):
+def signal_message(message, profil="G8", duree=None, fec="off"):
     p = profils(profil)
-    # La redondance est appliquée avant 8N1 afin que start/stop restent des
-    # symboles physiques explicites et que le CRC valide la charge originale.
-    donnees = encoder_message(encoder_trame_protegee(message.encode("utf-8")))
+    if fec not in {"off", "hamming"}:
+        raise ValueError("FEC attendue : off ou hamming")
+    octets = message.encode("utf-8") if isinstance(message, str) else bytes(message)
+    if fec == "hamming":
+        # La redondance reste propre au format renforcé; les octets historiques
+        # 8N1 ne reçoivent ni Hamming ni encapsulation lorsque fec='off'.
+        octets = encoder_trame_protegee(octets)
+    donnees = encoder_message(octets)
     bits = _avec_annonce(donnees, p, duree)
     signal = moduler(bits, p["f0"], p["f1"], p["R"], p["fe"])
     return signal, bits, p
@@ -66,6 +71,8 @@ def main():
     parser=argparse.ArgumentParser(description="Émission CPFSK 8N1, sans démodulation")
     parser.add_argument("message", nargs="?", help="texte encodé UTF-8")
     parser.add_argument("--profil", choices=tuple(PROFILS), default="G8")
+    parser.add_argument("--fec", choices=("off", "hamming"), default="off",
+                        help="off: 8N1 historique (défaut); hamming: format renforcé")
     parser.add_argument("--sortie", default="mesures/module2/fsk_message.wav")
     parser.add_argument("--jouer", action="store_true")
     parser.add_argument("--device", help="périphérique de sortie explicite")
@@ -78,7 +85,7 @@ def main():
         print(formater_peripheriques()); return
     try:
         if a.bits is not None: signal,bits,p=signal_bits([int(b) for b in a.bits],a.profil,a.duree)
-        elif a.message is not None: signal,bits,p=signal_message(a.message,a.profil,a.duree)
+        elif a.message is not None: signal,bits,p=signal_message(a.message,a.profil,a.duree,a.fec)
         else: parser.error("message ou --bits requis")
     except ValueError as exc:
         parser.error(str(exc))

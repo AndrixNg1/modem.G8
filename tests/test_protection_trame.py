@@ -38,6 +38,7 @@ class TestProtectionTrame(unittest.TestCase):
     def test_longueur_fil_protege_et_flux_ancien_sans_fec(self):
         wire = encoder_trame_protegee(b"BONJOUR G8")
         self.assertEqual(longueur_fil_protege(wire[:10]), len(wire))
+        self.assertIsNone(longueur_fil_protege(bytes(range(256))))
         self.assertIsNone(decoder_trame_protegee(bytes(range(256))))
 
     def test_trame_officielle_hdlc_reste_sans_hamming(self):
@@ -46,7 +47,7 @@ class TestProtectionTrame(unittest.TestCase):
         self.assertIsNone(decoder_trame_protegee(frame))
 
     def test_trame_protegee_recue_avec_bruit_modere(self):
-        signal, _, _ = signal_message("BONJOUR G8", "G8_acoustique")
+        signal, _, _ = signal_message("BONJOUR G8", "G8_acoustique", fec="hamming")
         bruit = ajouter_bruit(signal, -3, seed=2027)
         resultat = recevoir_signal(bruit, "G8_acoustique")
         self.assertEqual(resultat["texte"], "BONJOUR G8")

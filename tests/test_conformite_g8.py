@@ -11,9 +11,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import arq
 import config
 from crc import crc16_ccitt
-from emmettre import signal_message
+from emmettre import encoder_message, signal_message
 from modem_fsk import energie, moduler
 from protection_trame import SYNC_BITS, decoder_trame_protegee
+from recevoir import recevoir_signal
 from transfert_fichier import simuler_fichier
 from trame import (
     FANION,
@@ -120,6 +121,12 @@ class TestConformiteG8(unittest.TestCase):
         emetteur = arq.EmetteurARQ(arq.CanalSimule(), arq.RecepteurARQ())
         self.assertEqual(emetteur.timeout, 3.0)
         self.assertEqual(emetteur.max_attempts, 5)
+        experimental = arq.EmetteurARQ(
+            arq.CanalSimule(), arq.RecepteurARQ(), experimental_timeout=1.5)
+        self.assertEqual(experimental.timeout, 1.5)
+        one_attempt = arq.EmetteurARQ(
+            arq.CanalSimule(), arq.RecepteurARQ(), max_attempts=1)
+        self.assertEqual(one_attempt.max_attempts, 1)
 
     def test_arq_refuse_un_plafond_superieur_a_cinq(self):
         with self.assertRaises(ValueError):
@@ -152,6 +159,19 @@ class TestConformiteG8(unittest.TestCase):
 
     def test_fec_peut_etre_desactive_pour_le_message_8n1(self):
         self.assertIn("fec", inspect.signature(signal_message).parameters)
+        self.assertEqual(inspect.signature(signal_message).parameters["fec"].default, "off")
+        _, bits, profil = signal_message("G8", fec="off")
+        donnees = bits[round(profil["annonce_secondes"] * profil["R"])
+                       + len(SYNC_BITS):]
+        self.assertEqual(donnees, encoder_message("G8"))
+
+    def test_fec_optionnelle_et_compatibilite_bell103_dans_les_deux_sens(self):
+        for fec in ("off", "hamming"):
+            with self.subTest(fec=fec):
+                signal, _, _ = signal_message("Bell 103", "bell103", fec=fec)
+                resultat = recevoir_signal(signal, "bell103")
+                self.assertEqual(resultat["texte"], "Bell 103")
+                self.assertEqual(resultat["profil"], "bell103")
 
 
 if __name__ == "__main__":

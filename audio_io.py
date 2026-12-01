@@ -1,5 +1,7 @@
 """Entrées/sorties Sounddevice pour les essais physiques, sans DSP modem."""
 from pathlib import Path
+import queue
+import threading
 import time
 import numpy as np
 from scipy.io import wavfile
@@ -83,49 +85,197 @@ def statistiques(signal):
     return {"echantillons":len(x),"amplitude_max":maximum,"ecretage":ecretage,
             "echantillons_ecretes":echantillons_ecretes}
 
+
+class FluxEntreeAudio:
+    """Flux d'entrée continu avec comptage exact et attente bornée."""
+
+    def __init__(self, fe=FE, device=None, taille_bloc=1024):
+        if fe <= 0 or taille_bloc <= 0:
+            raise ValueError("Fréquence et taille de bloc positives requises")
+        self.fe = fe
+        self.device = device
+        self.taille_bloc = taille_bloc
+        self._blocs = queue.Queue(maxsize=64)
+        self._pending = np.empty((0, 1), dtype=np.float32)
+        self._erreur = None
+        self._stream = None
+        self.echantillons_recus = 0
+        self.overflows = 0
+        self._verrou = threading.Lock()
+
+    @staticmethod
+    def _overflow(status):
+        return bool(getattr(status, "input_overflow", False)) or "input overflow" in str(status).lower()
+
+    def _callback(self, indata, frames, time_info, status):
+        if self._overflow(status):
+            with self._verrou:
+                self.overflows += 1
+                self._erreur = "overflow PortAudio en acquisition"
+            return
+        bloc = np.asarray(indata, dtype=np.float32)
+        if bloc.ndim != 2 or bloc.shape[1] != 1 or len(bloc) != frames:
+            with self._verrou:
+                self._erreur = "bloc PortAudio de forme ou longueur invalide"
+            return
+        if not np.isfinite(bloc).all():
+            with self._verrou:
+                self._erreur = "bloc PortAudio contenant NaN/Inf"
+            return
+        try:
+            self._blocs.put_nowait(bloc.copy())
+            with self._verrou:
+                self.echantillons_recus += frames
+        except queue.Full:
+            with self._verrou:
+                self.overflows += 1
+                self._erreur = "tampon d'acquisition saturé"
+
+    def __enter__(self):
+        self.device = verifier_peripherique(self.device, True, self.fe)
+        self.reprendre()
+        return self
+
+    def reprendre(self):
+        if self._stream is not None:
+            return
+        sd = _sd()
+        try:
+            self._stream = sd.InputStream(
+                samplerate=self.fe, channels=1, dtype="float32",
+                device=self.device, blocksize=self.taille_bloc,
+                callback=self._callback)
+            self._stream.start()
+        except Exception as exc:
+            if self._stream is not None:
+                self._stream.close()
+                self._stream = None
+            raise RuntimeError(f"Erreur PortAudio en ouverture de l'entrée : {exc}") from exc
+
+    def suspendre(self):
+        if self._stream is None:
+            return
+        erreur_fermeture = None
+        try:
+            self._stream.stop()
+        except Exception as exc:
+            erreur_fermeture = exc
+        try:
+            self._stream.close()
+        except Exception as exc:
+            if erreur_fermeture is None:
+                erreur_fermeture = exc
+        self._stream = None
+        if erreur_fermeture is not None:
+            raise RuntimeError(f"Erreur PortAudio à la fermeture de l'entrée : {erreur_fermeture}") from erreur_fermeture
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            self.suspendre()
+        except RuntimeError as erreur:
+            if exc_type is not None:
+                raise RuntimeError(f"{exc_type.__name__} pendant l'acquisition; {erreur}") from exc_value
+            raise
+        return False
+
+    def lire(self, echantillons, timeout=None):
+        if self._stream is None:
+            raise RuntimeError("Flux d'entrée non ouvert")
+        if not isinstance(echantillons, int) or echantillons < 1:
+            raise ValueError("Nombre d'échantillons positif requis")
+        borne = timeout if timeout is not None else max(1.0, echantillons / self.fe + 1.0)
+        if not np.isfinite(borne) or borne <= 0:
+            raise ValueError("Timeout d'acquisition positif et fini requis")
+        fin = time.monotonic() + borne
+        sortie = np.zeros((echantillons, 1), dtype=np.float32)
+        copie = 0
+        while copie < echantillons:
+            with self._verrou:
+                erreur = self._erreur
+            if erreur:
+                raise RuntimeError(
+                    f"Acquisition audio incomplète : {copie}/{echantillons} échantillons; {erreur}")
+            if len(self._pending):
+                pris = min(echantillons - copie, len(self._pending))
+                sortie[copie:copie + pris] = self._pending[:pris]
+                self._pending = self._pending[pris:]
+                copie += pris
+                continue
+            restant = fin - time.monotonic()
+            if restant <= 0:
+                break
+            try:
+                self._pending = self._blocs.get(timeout=restant)
+            except queue.Empty:
+                break
+        if copie != echantillons:
+            raise RuntimeError(
+                f"Acquisition audio incomplète : {copie}/{echantillons} échantillons reçus "
+                f"avant le timeout de {borne:g} s")
+        resultat = sortie[:, 0]
+        statistiques(resultat)
+        return resultat
+
+
 def jouer(signal, fe=FE, device=None, volume=1.0):
     x=np.asarray(signal,dtype=np.float64)
-    if x.ndim != 1 or not np.isfinite(x).all() or not 0 < volume <= 1:
+    if x.ndim != 1 or not np.isfinite(x).all() or not 0 < volume <= 1 or fe <= 0:
         raise ValueError("Signal mono fini et volume dans ]0,1] requis")
     sortie=x*volume
     if statistiques(sortie)["ecretage"]: raise ValueError("Gain refusé : écrêtage de l'émission")
     device=verifier_peripherique(device,False,fe); sd=_sd()
+    stream = None
+    ecrit = 0
     try:
-        sd.play(sortie.astype(np.float32),fe,device=device)
-        # PipeWire peut ne jamais notifier sd.wait(); borner la lecture à la
-        # durée exacte du signal puis arrêter le flux explicitement.
-        time.sleep(len(sortie) / fe)
-        arreter = getattr(sd, "stop", None)
-        if arreter is not None:
-            arreter()
-        else:
-            sd.wait()
-    except Exception as exc: raise RuntimeError(f"Erreur PortAudio en lecture : {exc}") from exc
-    return statistiques(sortie)
-
-def enregistrer(duree, fe=FE, device=None, chemin=None):
-    if duree <= 0: raise ValueError("Durée positive requise")
-    device=verifier_peripherique(device,True,fe); sd=_sd(); n=int(round(duree*fe))
-    try:
-        signal=sd.rec(n,samplerate=fe,channels=1,dtype="float32",device=device)
-        # Certains flux PipeWire ne réveillent jamais sd.wait(). L'arrêt
-        # explicite garantit que --duree reste bornée.
-        time.sleep(duree)
-        arreter = getattr(sd, "stop", None)
-        if arreter is not None:
-            arreter()
-        else:  # Compatibilité avec les doubles de test et anciens backends.
-            sd.wait()
-    except Exception as exc: raise RuntimeError(f"Erreur PortAudio en acquisition : {exc}") from exc
-    with np.errstate(invalid="ignore", over="ignore"):
-        signal=np.asarray(signal,dtype=np.float32).reshape(-1)
-    # Conserver un WAV de valeurs non finies serait inutilisable et masquerait
-    # un défaut du périphérique. Refuser explicitement avant toute écriture.
-    invalides=int(np.count_nonzero(~np.isfinite(signal)))
-    if invalides:
+        stream = sd.OutputStream(
+            samplerate=fe, channels=1, dtype="float32", device=device,
+            blocksize=0)
+        stream.start()
+        for debut in range(0, len(sortie), 4096):
+            bloc = sortie[debut:debut + 4096].astype(np.float32).reshape(-1, 1)
+            stream.write(bloc)
+            ecrit += len(bloc)
+        stream.stop()
+        stream.close()
+    except Exception as exc:
+        erreurs_fermeture = []
+        if stream is not None:
+            for operation in (stream.stop, stream.close):
+                try:
+                    operation()
+                except Exception as fermeture:
+                    erreurs_fermeture.append(str(fermeture))
+        detail_fermeture = ("; fermeture: " + "; ".join(erreurs_fermeture)
+                            if erreurs_fermeture else "")
         raise RuntimeError(
-            f"Acquisition audio invalide : {invalides}/{len(signal)} échantillons NaN/Inf. "
-            "Vérifier --device, le gain/la source PulseAudio et le routage microphone.")
+            f"Erreur PortAudio en lecture : {ecrit}/{len(sortie)} échantillons écrits : "
+            f"{exc}{detail_fermeture}") from exc
+    resultats = statistiques(sortie)
+    resultats["echantillons_emis"] = ecrit
+    return resultats
+
+def enregistrer(duree, fe=FE, device=None, chemin=None, flux=None, timeout=None,
+                delai_initial=0.0):
+    if not np.isfinite(duree) or duree <= 0 or fe <= 0:
+        raise ValueError("Durée et fréquence positives et finies requises")
+    if not np.isfinite(delai_initial) or delai_initial < 0:
+        raise ValueError("Délai initial positif et fini requis")
+    n=int(round(duree*fe))
+    if flux is None:
+        with FluxEntreeAudio(fe, device) as flux_entree:
+            if delai_initial:
+                time.sleep(delai_initial)
+            signal = flux_entree.lire(n, timeout)
+            recus = flux_entree.echantillons_recus
+            overflows = flux_entree.overflows
+    else:
+        signal = flux.lire(n, timeout)
+        recus = flux.echantillons_recus
+        overflows = flux.overflows
     if chemin:
-        chemin=Path(chemin); chemin.parent.mkdir(parents=True,exist_ok=True); wavfile.write(chemin,fe,signal)
-    return signal, statistiques(signal)
+        chemin=Path(chemin); chemin.parent.mkdir(parents=True,exist_ok=True)
+        wavfile.write(chemin,fe,np.asarray(signal,dtype=np.float32))
+    resultats = statistiques(signal)
+    resultats.update(echantillons_demandes=n, echantillons_recus=recus,
+                     incomplet=recus < n, overflows=overflows)
+    return np.asarray(signal,dtype=np.float32), resultats

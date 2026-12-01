@@ -194,12 +194,14 @@ nouvel essai de transmission.
 
 Une transition porteuse f1 → start f0 seule peut correspondre à un faux
 verrouillage sur du bruit filtré. Les seuils de contraste/cohérence restent en
-place; si la voie de détection est assouplie, le récepteur vérifie ensuite le
-motif **complet de 32 bits** (`SYNC_BITS`), avec correspondance exacte. Plusieurs
-décalages voisins peuvent produire le même résultat de démodulation; en cas
-d'égalité, l'alignement retenu est celui le plus proche de l'estimation de
-départ de porteuse. Cette correction rétablit l'alignement logiciel Bell 103
-sans toucher à ses paramètres ni à ceux de G8.
+place; si la voie de détection est assouplie, le récepteur corrèle ensuite le
+motif **complet de 32 bits** (`SYNC_BITS`) sur les décalages et périodes
+voisins. La recherche admet au plus deux décisions discordantes et exige un
+score normalisé d'au moins 0,20; les champs 8N1, Hamming et CRC restent ensuite
+validés séparément. Plusieurs décalages voisins peuvent produire le même
+résultat de démodulation; en cas d'égalité, l'alignement retenu est celui le
+plus proche de l'estimation de départ de porteuse. Cette correction rétablit
+l'alignement logiciel Bell 103 sans toucher à ses paramètres ni à ceux de G8.
 
 ### Fin de trame, longueur et compatibilité Hamming
 
@@ -236,10 +238,55 @@ une longueur incohérente ou un CRC invalide reste une erreur explicite.
   n'appellent pas `encoder_trame_protegee`; Hamming n'est donc pas intégré à
   ARQ/SHA-256. La charge SHA-256 est bien prévue dans le code du transfert
   audio, mais sa transmission physique n'est pas validée ici.
-- **Option FEC :** il n'y a pas de drapeau `fec=off` pour `signal_message` :
-  ce format de message audio utilise Hamming. Le chemin HDLC/ARQ reste le
-  chemin sans FEC. Les options `--protection off|basic|advanced` règlent le
-  prétraitement DSP et ne désactivent pas Hamming.
+- **Option FEC :** `signal_message(..., fec="off")` et `--fec off` émettent
+  les octets 8N1 historiques sans enveloppe propriétaire; c'est le défaut.
+  `fec="hamming"` et `--fec hamming` conservent le format renforcé. Les options
+  `--protection off|basic|advanced` règlent le prétraitement DSP et sont
+  indépendantes de la FEC.
+
+### Captures microphone `test_final_g8*.wav`
+
+Les captures d'origine, chacune de 720 000 échantillons à 48 kHz, sont gardées
+intactes. La capture sans FEC a un pic global de 0,138079; celle avec Hamming,
+0,166185. Aucune n'est écrêtée. Les valeurs globales comprennent les
+transitoires et ne représentent pas le niveau du paquet.
+
+| Capture | `off` | `basic` | `advanced` |
+|---|---|---|---|
+| Sans FEC | Échec de détection porteuse | SYNC trouvé (2/32 discordances, 159,2 échantillons/bit), erreur de tramage dès le caractère 3 | Même résultat que `basic` |
+| Hamming | Échec de détection porteuse | SYNC trouvé (0/32 discordance, 161,7 échantillons/bit), stop invalide au caractère 34 | Même résultat que `basic` |
+
+Avant la corrélation du motif complet, la cadence fixe ne validait pas le SYNC
+sur la capture Hamming et renvoyait « porteuse f1 suivie d'un bit de start f0
+introuvable ». Après correction, les deux modes DSP filtrés localisent le
+motif, mais aucune capture n'est acceptée : les contrôles de tramage restent
+bloquants. Cela documente un progrès de synchronisation, pas une réception
+réussie.
+
+Sur la fenêtre 3,05–3,25 s après filtrage `basic`, les puissances estimées à
+7400/7600 Hz sont respectivement `1,2505×10⁻¹¹`/`4,8582×10⁻⁸` pour la capture
+sans FEC et `1,6969×10⁻¹²`/`1,7478×10⁻⁷` pour la capture Hamming. Le pic tonal
+dans 7500–7700 Hz se trouve à 7600,5 et 7600,0 Hz. Cette fenêtre correspond à
+la pré-porteuse f1 : la puissance à 7400 Hz est au plancher et ne permet pas
+de calculer un déséquilibre d'atténuation entre f0 et f1. Le rapport du pic
+tonal au plus grand pic dans 7700–8000 Hz est de 30,32 et 42,38 dB; c'est un
+proxy spectral local, pas un S/B acoustique calibré.
+
+La réponse mesurée du passe-bande G8 varie de moins de 0,00003 dB entre les
+deux tons officiels. `sosfiltfilt` n'ajoute pas de retard net à la voie WAV;
+le chemin causal `sosfilt` a environ 0,84 ms de retard de groupe autour de ces
+fréquences. `advanced` a supprimé 4 impulsions sur le WAV sans FEC et 6 sur le
+WAV Hamming sans modifier le résultat de décodage. Ni ces observations ni la
+cadence estimée (159,2/161,7 contre 160 nominal) ne justifient un égaliseur ou
+une modification des fréquences officielles.
+
+Le message Hamming capturé déclare une charge utile de 10 octets : 34 octets
+encodés sur le fil, 340 symboles 8N1 et 462 bits au total avec les 90 bits
+d'annonce et le SYNC de 32 bits, soit 73 920 échantillons et 1,54 s. Hamming
+corrige les bits des octets, pas les bits start/stop 8N1; le stop du dernier
+caractère invalide entraîne donc toujours le rejet. Dans le chemin d'émission,
+les tests généralisés vérifient que chaque bit produit 160 échantillons et que
+`fec="off"` préserve exactement l'enveloppe historique sans Hamming.
 
 ### Périphériques audio
 
@@ -267,17 +314,55 @@ Les neuf tests ciblés exécutés sont tous réussis :
 8. `test_trame_officielle_hdlc_reste_sans_hamming`
 9. `test_selection_automatique_et_erreur_device_12`
 
-Résultat ciblé : **9 réussis, 0 échec, 5,83 s**. La première exécution
-complète a révélé deux erreurs (alignement Bell 103 et flux binaire ancien);
-les corrections décrites plus haut les ont éliminées. Bilan final de
-`python -m unittest discover -s tests -v` : **126 tests réussis, 0 échec,
-0 erreur, 0 ignoré, 74,013 s**.
+Résultat ciblé historique du 30 novembre : **9 réussis, 0 échec, 5,83 s**. La
+première exécution complète avait aussi produit 126 réussites. Ces chiffres
+datés sont conservés comme historique; le nouveau bilan après stabilisation
+figure dans [AUDIT_CONFORMITE_G8.md](AUDIT_CONFORMITE_G8.md).
 
-La suite vérifie séparément Hamming+CRC, le décodage HDLC/CRC pour ARQ et le
-transfert simulé avec comparaison SHA-256. Le transport audio ajoute aussi le
-digest au paquet et le contrôle à la réception; cependant, il n'existe pas de
-test automatisé dédié au transfert fichier audio complet, et les tests audio
-existants emploient des périphériques simulés.
+Après stabilisation, les validations complètes ont été réexécutées :
+`python -m unittest discover -s tests -v` donne **155/155 réussis, 0 échec,
+0 erreur** en 174,463 s; `pytest -q` donne **155 réussis et 32 sous-tests
+réussis** en 177,82 s. `git diff --check` réussit. Les neuf tests ci-dessus
+restent le bilan d'une campagne ciblée historique, pas le total courant.
+
+La suite de stabilisation vérifie les captures historiques, les trames
+fragmentées et le transfert fichier audio simulé de bout en bout avec le vrai
+modulateur/démodulateur, blocs et deux extrémités indépendantes. Les tests
+couvrent les pertes/NAK/CRC/duplication/adresse/SHA-256 avant écriture. Ils
+restent numériques ou utilisent des mocks; aucune capture physique nouvelle
+n'est revendiquée.
+
+### Captures audio conservées et régressions
+
+- `test_g8_protection.wav` : profil G8, mode DSP `basic`, 10 caractères
+  décodés en `BONJOUR G8`, sans correction Hamming. Un symbole filaire a une
+  confiance sous 0,10 (0,06512); le CRC est néanmoins valide et le SHA-256 du
+  WAV est vérifié inchangé par le test.
+- `test_g8_officiel.wav` : la réanalyse courante décode également `BONJOUR G8`.
+  L'en-tête Hamming annonce 10 octets utiles, soit 34 octets sur le fil; les
+  34 caractères 8N1 sont complets, le CRC est valide et zéro correction
+  Hamming est nécessaire. Le stop du dernier caractère a une confiance de
+  0,285. La mention historique d'une troncature avant le caractère 35 était
+  erronée et a été retirée; l'empreinte du WAV est conservée.
+- `test_bruit.wav` avec `G8_acoustique` : le SYNC est repéré à 2/32
+  désaccords et une période estimée de 480 échantillons; le tramage 8N1 est
+  ensuite rejeté aux caractères 10, 12, 17 et 20. Aucun message invalide n'est
+  accepté. Le numéro de premier caractère signalé diffère du diagnostic
+  historique, mais le contrôle de tramage reste bloquant.
+
+Ces tests régressent des comportements observés, pas le contenu du premier
+message comme règle de décodage. Aucun WAV historique n'a été remplacé.
+
+### Limites des mesures de canal
+
+Dans `mesures/module3/simulation_corrigee/synthese_awgn.csv`, à −6 dB simulés,
+ARQ réussit 20/20 contre 11/20 sans retransmission, soit +45 points et
+13 retransmissions. Le S/B est celui du bruit AWGN calculé après génération;
+il ne représente pas un S/B mesuré au microphone. Le TEB brut est pris sur
+les bits effectivement modulés/démodulés avant CRC avec synchronisation
+alignée; il ne mesure ni les erreurs de l'horloge physique, ni les conditions
+de propagation et ne doit pas être assimilé au TEB acoustique. Aucun S/B
+physique n'est enregistré dans cette campagne.
 
 Ces nombres sont des tests logiciels/simulations uniquement. Aucune mesure
 physique ni validation de transmission acoustique sur deux PC ou modification des

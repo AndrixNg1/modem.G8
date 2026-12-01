@@ -11,12 +11,18 @@ from modem_fsk import (
     energie,
     demoduler,
     estimer_seuil_activite,
+    _energies_glissantes,
     pretraiter_signal,
     synchroniser_porteuse,
 )
 from audio_io import enregistrer, formater_peripheriques
 from trame import octet_vers_bits_8N1
-from protection_trame import SYNC_BITS, decoder_trame_protegee, longueur_fil_protege
+from protection_trame import (
+    SYNC_BITS,
+    decoder_trame_protegee,
+    longueur_fil_protege,
+    reconnaitre_trame_protegee,
+)
 
 
 def lire_wav(chemin):
@@ -36,7 +42,7 @@ def lire_wav(chemin):
 
 
 def _mesurer_symbole(signal, debut, periode, f0, f1, fe):
-    fin = debut + periode
+    fin = debut + round(periode)
     if debut < 0 or fin > len(signal):
         return None
     fenetre = signal[debut:fin]
@@ -50,12 +56,17 @@ def _ajuster_caractere(signal, centre, periode_nominale, f0, f1, fe, seuil, rayo
     # La plage ±4 % couvre les échos et la dérive d'horloge, mais le score
     # pénalise fortement ses extrêmes pour ne pas accumuler un faux recalage.
     variation = 0 if periode_fixee else max(2, round(periode_nominale * .04))
+    periodes = (float(periode_nominale),) if periode_fixee else range(
+        round(periode_nominale) - variation,
+        round(periode_nominale) + variation + 1,
+    )
     meilleur = None
-    for periode in range(periode_nominale - variation, periode_nominale + variation + 1):
+    for periode in periodes:
         if periode <= 0:
             continue
         for debut in range(max(0, centre - rayon), centre + rayon + 1):
-            mesures = [_mesurer_symbole(signal, debut + k * periode, periode, f0, f1, fe)
+            mesures = [_mesurer_symbole(
+                signal, debut + round(k * periode), periode, f0, f1, fe)
                        for k in range(10)]
             if any(m is None for m in mesures):
                 continue
@@ -81,6 +92,50 @@ def _ajuster_caractere(signal, centre, periode_nominale, f0, f1, fe, seuil, rayo
     return meilleur
 
 
+def _chercher_motif_sync(signal, approximation, p, fe):
+    """Localise SYNC en estimant la période plutôt qu'en supposant 160 samples."""
+    taille = fe // p["R"]
+    motif = np.asarray(SYNC_BITS, dtype=np.int8)
+    if len(signal) < len(motif) * taille:
+        return None
+
+    e0 = _energies_glissantes(signal, p["f0"], fe, taille)
+    e1 = _energies_glissantes(signal, p["f1"], fe, taille)
+    confiance = (e1 - e0) / (e1 + e0 + np.finfo(float).eps)
+    borne = 4 * taille
+    debut_min = max(0, approximation - borne)
+    debut_max = min(len(confiance) - (len(motif) - 1) * taille - 1,
+                    approximation + borne)
+    if debut_max < debut_min:
+        return None
+    debuts = np.arange(debut_min, debut_max + 1)
+    signes = 2 * motif - 1
+    pas_periode = max(.1, taille / 1600)
+    periodes = np.arange(taille * .96, taille * 1.04 + pas_periode / 2,
+                         pas_periode)
+    meilleur = None
+    indices_motif = np.arange(len(motif))
+    for periode in periodes:
+        offsets = np.rint(indices_motif * periode).astype(int)
+        valeurs = confiance[debuts[:, None] + offsets[None, :]]
+        scores = valeurs @ signes
+        erreurs = np.count_nonzero(valeurs * signes[None, :] <= 0, axis=1)
+        candidat = int(np.argmax(scores))
+        score = float(scores[candidat])
+        resultat = {
+            "debut": int(debuts[candidat]),
+            "periode": float(periode),
+            "erreurs": int(erreurs[candidat]),
+            "score": score / len(motif),
+        }
+        if meilleur is None or resultat["score"] > meilleur["score"]:
+            meilleur = resultat
+
+    if meilleur is None or meilleur["erreurs"] > 2 or meilleur["score"] < .20:
+        return None
+    return meilleur
+
+
 def _start_actif(signal, debut, periode, f0, f1, fe, seuil):
     mesure = _mesurer_symbole(signal, debut, periode, f0, f1, fe)
     return bool(mesure and np.sqrt(mesure[0] + mesure[1]) > seuil
@@ -88,8 +143,10 @@ def _start_actif(signal, debut, periode, f0, f1, fe, seuil):
 
 
 def _chercher_reprise(signal, debut, periode, p, fe, seuil):
-    borne = min(len(signal) - 10 * periode, debut + 12 * periode)
-    for candidat in range(debut + periode, max(debut + periode, borne) + 1, max(1, periode // 4)):
+    premiere = debut + round(periode)
+    borne = min(len(signal) - round(10 * periode), debut + round(12 * periode))
+    for candidat in range(premiere, max(premiere, borne) + 1,
+                          max(1, round(periode / 4))):
         ajuste = _ajuster_caractere(signal, candidat, periode, p["f0"], p["f1"], fe, seuil, 1)
         if (ajuste and ajuste["confiances"][0] < -.15
                 and ajuste["confiances"][9] > .15):
@@ -127,43 +184,38 @@ def recevoir_signal(signal, profil="G8", decoder_utf8=True, fe=FE, debug=False,
             min_porteuse_bits=min_porteuse)
         synchronisation_sensible = False
     except ValueError as strict_exc:
-        # Le mot SYNC connu, vérifié juste après, permet de relâcher la
-        # détection de porteuse dans un bruit modéré sans accepter une trame
-        # dès cette étape. Les seuils stricts restent prioritaires.
+        # La corrélation complète de SYNC, avec estimation de cadence, valide
+        # ensuite le candidat; la détection de porteuse reste seulement grossière.
         try:
             debut = synchroniser_porteuse(
                 traite, p["f0"], p["f1"], p["R"], fe,
                 min_porteuse_bits=min_porteuse,
-                contraste_min=1.5, coherence_min=3.0, mot_sync=SYNC_BITS)
+                contraste_min=1.5, coherence_min=3.0)
             synchronisation_sensible = True
         except ValueError:
             raise strict_exc
     debut_porteuse = debut
-    # Les émissions nouvelles portent une alternance puis un mot connu.  Cette
-    # corrélation logique élimine les verrouillages qui imiteraient seulement
-    # la transition f1 -> f0. Les anciens WAV restent recevables.
     synchronisation_robuste = False
     taille = fe // p["R"]
-    # L'estimation initiale peut être décalée de quelques échantillons,
-    # surtout à 100 bauds. Chercher le meilleur alignement du mot connu.
-    meilleur_sync = (len(SYNC_BITS) + 1, 0, debut)
-    for candidat in range(max(0, debut - taille // 2),
-                           min(len(traite) - len(SYNC_BITS) * taille, debut + taille // 2) + 1):
-        bits_sync, _, _, _ = demoduler(
-            traite[candidat:candidat + len(SYNC_BITS) * taille], p["f0"], p["f1"], p["R"], fe,
-            retourner_infos=True)
-        erreurs_sync = sum(a != b for a, b in zip(bits_sync, SYNC_BITS))
-        score_sync = (erreurs_sync, abs(candidat - debut))
-        if score_sync < meilleur_sync[:2]:
-            meilleur_sync = (*score_sync, candidat)
-    if meilleur_sync[0] == 0:
+    synchro = _chercher_motif_sync(traite, debut, p, fe)
+    periode_sync = float(taille)
+    erreurs_sync = None
+    score_sync = None
+    if synchro is not None:
         synchronisation_robuste = True
-        debut = meilleur_sync[2] + len(SYNC_BITS) * taille
-    limite_octets = (2 * (7 + octets_attendus) if synchronisation_robuste
-                     and octets_attendus is not None else octets_attendus)
+        periode_sync = synchro["periode"]
+        erreurs_sync = synchro["erreurs"]
+        score_sync = synchro["score"]
+        debut = synchro["debut"] + round(len(SYNC_BITS) * periode_sync)
+    format_fec = None
+    limite_octets = None if synchronisation_robuste else octets_attendus
     if debug:
         print(f"Porteuse f1 détectée; début estimé du start={debut} "
               f"({debut / fe:.6f} s).", file=sys.stderr)
+        if synchro is not None:
+            print(f"SYNC complet: période={periode_sync:.2f} échantillons, "
+                  f"erreurs={erreurs_sync}/{len(SYNC_BITS)}, "
+                  f"score={score_sync:.3f}.", file=sys.stderr)
 
     octets = bytearray()
     bits_recus = []
@@ -175,14 +227,36 @@ def recevoir_signal(signal, profil="G8", decoder_utf8=True, fe=FE, debug=False,
     position = debut
     periode_estimee = float(periode_nominale)
     caracteres = 0
+    debut_precedent = None
+    longueur_fec = None
     while True:
         # Cette limite est un contrat applicatif explicite (p. ex. message de
         # démonstration connu), jamais une aide à la synchronisation ni à une
         # décision de bit. Elle évite d'interpréter la réverbération suivant
         # une fin de message déjà intégralement validée.
-        if synchronisation_robuste and limite_octets is None:
-            limite_octets = longueur_fil_protege(octets)
+        if synchronisation_robuste:
+            if format_fec is None:
+                format_fec = reconnaitre_trame_protegee(octets)
+            if format_fec is True and longueur_fec is None:
+                longueur_fec = longueur_fil_protege(octets)
+            if longueur_fec is not None:
+                if (octets_attendus is not None
+                        and longueur_fec != 2 * (7 + octets_attendus)):
+                    raise ValueError(
+                        "Longueur Hamming reçue incompatible avec --attendu"
+                    )
+                limite_octets = longueur_fec
         if limite_octets is not None and len(octets) >= limite_octets:
+            if len(octets) > limite_octets:
+                del octets[limite_octets:]
+                del bits_recus[10 * limite_octets:]
+                del energies_recues[10 * limite_octets:]
+                del debuts_caracteres[limite_octets:]
+                del niveaux_starts_valides[limite_octets:]
+                caracteres = limite_octets
+                position = (debuts_caracteres[-1] + 10 * periode_sync
+                            if synchronisation_robuste
+                            else debuts_caracteres[-1] + 10 * periode_estimee)
             break
         centre = round(position)
         restant = len(traite) - centre
@@ -208,17 +282,17 @@ def recevoir_signal(signal, profil="G8", decoder_utf8=True, fe=FE, debug=False,
         # recherche de phase suit néanmoins une dérive réelle entre appareils.
         ajuste = _ajuster_caractere(
             traite, centre,
-            periode_nominale if synchronisation_robuste else round(periode_estimee),
+            periode_sync if synchronisation_robuste else round(periode_estimee),
             p["f0"], p["f1"], fe, seuil,
-            rayon=max(3, round(.20 * periode_nominale)) if synchronisation_robuste else 3,
-            periode_fixee=synchronisation_robuste)
+            rayon=max(3, round(.20 * periode_nominale)) if synchronisation_robuste else 3)
         if ajuste is None:
             if _start_actif(traite, centre, periode_nominale, p["f0"], p["f1"], fe, seuil):
                 raise ValueError(
                     f"Transmission tronquée avant le caractère {caracteres + 1}: "
                     f"{max(0, restant)} échantillons après le début du bit de start")
             break
-        if (synchronisation_robuste and limite_octets is not None
+        if (synchronisation_robuste and longueur_fec is None
+                and limite_octets is not None
                 and len(octets) + 1 == limite_octets
                 and abs(ajuste["debut"] - centre) > max(8, round(.03 * periode_nominale))):
             raise ValueError(
@@ -286,7 +360,14 @@ def recevoir_signal(signal, profil="G8", decoder_utf8=True, fe=FE, debug=False,
         octets.append(octet)
         niveaux_starts_valides.append(ajuste["niveau_start"])
         if synchronisation_robuste:
-            position = ajuste["debut"] + 10 * periode_nominale
+            if debut_precedent is not None:
+                observee = (ajuste["debut"] - debut_precedent) / 10
+                if abs(observee - periode_sync) <= max(4, .04 * periode_nominale):
+                    periode_sync = .5 * periode_sync + .5 * observee
+            else:
+                periode_sync = .5 * periode_sync + .5 * ajuste["periode"]
+            debut_precedent = ajuste["debut"]
+            position = ajuste["debut"] + 10 * periode_sync
         else:
             periode_estimee = (periode_estimee * (caracteres - 1) + ajuste["periode"]) / caracteres
             position = ajuste["debut"] + 10 * periode_estimee
@@ -299,17 +380,28 @@ def recevoir_signal(signal, profil="G8", decoder_utf8=True, fe=FE, debug=False,
             + " | ".join(erreurs_tramage)
         )
 
+    marge_fin = max(8, round(.05 * periode_nominale))
+    if (limite_octets is not None and len(octets) >= limite_octets
+            and round(position) - len(traite) > marge_fin):
+        raise ValueError(
+            f"Transmission tronquée après {len(octets)} octets: "
+            f"fin estimée à {round(position)}, capture terminée à {len(traite)}"
+        )
+    if longueur_fec is None and synchronisation_robuste:
+        longueur_fec = longueur_fil_protege(octets)
+    if longueur_fec is not None and len(octets) < longueur_fec:
+        raise ValueError(
+            f"Trame Hamming tronquée: {len(octets)}/{longueur_fec} octets reçus"
+        )
     trame_protegee = decoder_trame_protegee(octets)
     corrections_fec = 0
     if trame_protegee is not None:
         octets, corrections_fec = trame_protegee
         # L'API expose les bits de la charge utile, jamais les redondances.
         bits_recus = [bit for octet in octets for bit in octet_vers_bits_8N1(octet)]
-    elif synchronisation_robuste:
-        # Une émission ayant présenté le mot de synchronisation doit se
-        # terminer par une trame FEC+CRC complète; ne jamais la livrer comme
-        # un ancien flux 8N1 après une coupure.
-        raise ValueError("Transmission tronquée ou trame protégée invalide")
+    # L'absence de MAGIC signifie que le corps est un flux historique 8N1,
+    # y compris lorsqu'il est précédé du préambule de synchronisation récent.
+    # Si MAGIC est présent, decoder_trame_protegee propage les erreurs FEC/CRC.
     texte = None
     if decoder_utf8:
         try:
@@ -332,6 +424,9 @@ def recevoir_signal(signal, profil="G8", decoder_utf8=True, fe=FE, debug=False,
         "avertissements": avertissements,
         "synchronisation_robuste": synchronisation_robuste,
         "synchronisation_sensible": synchronisation_sensible,
+        "erreurs_synchronisation": erreurs_sync,
+        "periode_symbole_estimee": periode_sync if synchronisation_robuste else None,
+        "score_synchronisation": score_sync,
         "corrections_fec": corrections_fec,
         "protection": protection_infos,
         "octets": bytes(octets),
