@@ -8,6 +8,7 @@ from config import FE, PROFILS, profil as profil_config
 from modem_fsk import moduler
 from trame import octet_vers_bits_8N1
 from audio_io import jouer, formater_peripheriques
+from protection_trame import SYNC_BITS, encoder_trame_protegee
 
 ANNONCE_SECONDES = .3
 # L'arrêt d'un flux audio peut couper les derniers échantillons.  Cette garde
@@ -18,22 +19,32 @@ def profils(nom="G8"):
     return profil_config(nom)
 
 def encoder_message(message):
-    """UTF-8; chaque octet est encodé 8N1, LSB first (10 bits/octet)."""
-    return [bit for octet in message.encode("utf-8") for bit in octet_vers_bits_8N1(octet)]
+    """UTF-8/bytes ; chaque octet est encodé 8N1, LSB first."""
+    octets = message.encode("utf-8") if isinstance(message, str) else bytes(message)
+    return [bit for octet in octets for bit in octet_vers_bits_8N1(octet)]
 
 def _avec_annonce(donnees, p, duree=None):
-    """Allonge seulement la porteuse ; ne ralentit ni ne répète le message."""
+    """Porteuse, synchronisation connue et données 8N1 protégées."""
     annonce_bits = int(p["annonce_secondes"] * p["R"])
     if duree is not None:
         if not math.isfinite(duree) or duree <= 0:
             raise ValueError("La durée doit être positive et finie")
         garde_bits = int(p["garde_fin_secondes"] * p["R"])
-        annonce_bits = max(annonce_bits, math.ceil(duree * p["R"]) - len(donnees) - garde_bits)
-    return [1] * annonce_bits + donnees
+        annonce_bits = max(annonce_bits, math.ceil(duree * p["R"]) - len(donnees)
+                           - len(SYNC_BITS) - garde_bits)
+    return [1] * annonce_bits + SYNC_BITS + donnees
 
-def signal_message(message, profil="G8", duree=None):
+def signal_message(message, profil="G8", duree=None, fec="off"):
     p = profils(profil)
-    bits = _avec_annonce(encoder_message(message), p, duree)
+    if fec not in {"off", "hamming"}:
+        raise ValueError("FEC attendue : off ou hamming")
+    octets = message.encode("utf-8") if isinstance(message, str) else bytes(message)
+    if fec == "hamming":
+        # La redondance reste propre au format renforcé; les octets historiques
+        # 8N1 ne reçoivent ni Hamming ni encapsulation lorsque fec='off'.
+        octets = encoder_trame_protegee(octets)
+    donnees = encoder_message(octets)
+    bits = _avec_annonce(donnees, p, duree)
     signal = moduler(bits, p["f0"], p["f1"], p["R"], p["fe"])
     return signal, bits, p
 
@@ -44,10 +55,12 @@ def signal_bits(bits, profil="G8", duree=None):
     return moduler(_avec_annonce(valeurs,p,duree),p["f0"],p["f1"],p["R"],p["fe"]), valeurs, p
 
 def ajouter_garde_fin(signal, profil="G8"):
-    """Ajoute une garde f1 de fin pour préserver la fin de lecture audio."""
+    """Ajoute une garde de silence pour préserver la fin sans faux start."""
     p = profils(profil)
-    garde = moduler([1] * int(p["garde_fin_secondes"] * p["R"]),
-                    p["f0"], p["f1"], p["R"], p["fe"])
+    # Une garde f1 protège la lecture mais, après passage acoustique, ses
+    # échos peuvent ressembler à un bit start f0 et créer un caractère fantôme
+    # après le dernier octet. Du silence a la même fonction de marge de sortie.
+    garde = np.zeros(round(p["garde_fin_secondes"] * p["fe"]), dtype=np.float64)
     return np.concatenate((np.asarray(signal, dtype=np.float64), garde))
 
 def ecrire_wav(chemin, signal, fe=FE):
@@ -58,6 +71,8 @@ def main():
     parser=argparse.ArgumentParser(description="Émission CPFSK 8N1, sans démodulation")
     parser.add_argument("message", nargs="?", help="texte encodé UTF-8")
     parser.add_argument("--profil", choices=tuple(PROFILS), default="G8")
+    parser.add_argument("--fec", choices=("off", "hamming"), default="off",
+                        help="off: 8N1 historique (défaut); hamming: format renforcé")
     parser.add_argument("--sortie", default="mesures/module2/fsk_message.wav")
     parser.add_argument("--jouer", action="store_true")
     parser.add_argument("--device", help="périphérique de sortie explicite")
@@ -70,7 +85,7 @@ def main():
         print(formater_peripheriques()); return
     try:
         if a.bits is not None: signal,bits,p=signal_bits([int(b) for b in a.bits],a.profil,a.duree)
-        elif a.message is not None: signal,bits,p=signal_message(a.message,a.profil,a.duree)
+        elif a.message is not None: signal,bits,p=signal_message(a.message,a.profil,a.duree,a.fec)
         else: parser.error("message ou --bits requis")
     except ValueError as exc:
         parser.error(str(exc))

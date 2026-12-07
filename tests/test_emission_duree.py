@@ -15,7 +15,9 @@ class TestEmissionDuree(unittest.TestCase):
             with self.subTest(profil=profil), tempfile.TemporaryDirectory() as dossier:
                 signal, _, config = signal_message('BONJOUR G8', profil, duree=3)
                 joue = ajouter_garde_fin(signal, profil)
-                self.assertEqual(len(joue), 3 * config['fe'])
+                # ``--duree`` fixe une durée minimale. La protection FEC peut
+                # rendre la trame elle-même plus longue à bas débit.
+                self.assertGreaterEqual(len(joue), 3 * config['fe'])
                 self.assertLessEqual(float(np.max(np.abs(joue))), .5)
                 wav = ecrire_wav(Path(dossier) / 'trois_secondes.wav', joue, config['fe'])
                 self.assertEqual(recevoir_wav(wav, profil)['texte'], 'BONJOUR G8')

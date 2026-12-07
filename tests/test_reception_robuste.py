@@ -11,6 +11,7 @@ from config import FE, R
 from diagnostic_audio import analyser_signal
 from emettre import encoder_message, signal_message
 from modem_fsk import pretraiter_signal
+from protection_trame import SYNC_BITS, encoder_trame_protegee
 from recevoir import recevoir_signal
 
 
@@ -42,15 +43,41 @@ class FauxPeripherique:
     def check_output_settings(self, **kwargs):
         return None
 
-    def play(self, signal, fe, device=None):
-        self.joue = device
+    class _OutputStream:
+        def __init__(self, outer, **kwargs):
+            self.outer = outer
+            self.device = kwargs["device"]
+            self.fe = kwargs["samplerate"]
+            self.frames = []
+        def start(self):
+            pass
+        def write(self, signal):
+            self.frames.append(signal.copy())
+        def stop(self):
+            pass
+        def close(self):
+            self.outer.joue = (np.concatenate(self.frames), self.fe, self.device)
 
-    def rec(self, n, **kwargs):
-        self.enregistre = kwargs["device"]
-        return np.zeros((n, 1), dtype=np.float32)
+    class _InputStream:
+        def __init__(self, outer, callback, **kwargs):
+            self.outer = outer
+            self.callback = callback
+            self.blocksize = kwargs["blocksize"]
+            self.device = kwargs["device"]
+        def start(self):
+            self.outer.enregistre = self.device
+            self.callback(np.zeros((self.blocksize, 1), dtype=np.float32),
+                          self.blocksize, None, None)
+        def stop(self):
+            pass
+        def close(self):
+            pass
 
-    def wait(self):
-        return None
+    def OutputStream(self, **kwargs):
+        return self._OutputStream(self, **kwargs)
+
+    def InputStream(self, **kwargs):
+        return self._InputStream(self, **kwargs)
 
 
 class TestReceptionRobuste(unittest.TestCase):
@@ -63,7 +90,7 @@ class TestReceptionRobuste(unittest.TestCase):
         self.assertEqual(normaliser_peripherique("13"), 13)
         with patch("audio_io._sd", return_value=faux):
             jouer(np.array([.1]), device="15")
-            self.assertEqual(faux.joue, 15)
+            self.assertEqual(faux.joue[2], 15)
             enregistrer(.001, device="13")
             self.assertEqual(faux.enregistre, 13)
 
@@ -100,9 +127,40 @@ class TestReceptionRobuste(unittest.TestCase):
         resultat = recevoir_signal(capture)
         self.assertEqual(resultat["texte"], "BONJOUR G8")
 
+    def test_structure_exacte_et_messages_varies_avec_fec_optionnelle(self):
+        messages = (b"G8", b"FSK 300 bauds", bytes(range(8)))
+        for message in messages:
+            for fec in ("off", "hamming"):
+                with self.subTest(taille=len(message), fec=fec):
+                    signal, bits, profil = signal_message(message, fec=fec)
+                    corps = (encoder_trame_protegee(message) if fec == "hamming"
+                             else message)
+                    attendus = [1] * 90 + SYNC_BITS + encoder_message(corps)
+                    self.assertEqual(bits, attendus)
+                    self.assertEqual(len(signal), len(bits) * 160)
+                    resultat = recevoir_signal(
+                        signal, decoder_utf8=False, protection="basic")
+                    self.assertEqual(resultat["octets"], message)
+                    self.assertTrue(resultat["synchronisation_robuste"])
+                    self.assertEqual(profil["nom"], "G8")
+
+    def test_longueur_attendue_preserve_8n1_et_reconnait_le_corps_fec(self):
+        for fec in ("off", "hamming"):
+            message = b"G8"
+            with self.subTest(fec=fec):
+                signal, _, _ = signal_message(message, fec=fec)
+                resultat = recevoir_signal(
+                    signal,
+                    decoder_utf8=False,
+                    protection="basic",
+                    octets_attendus=len(message),
+                )
+                self.assertEqual(resultat["octets"], message)
+
     def test_troncature_reelle_est_signalee(self):
+        signal_protege, _, _ = signal_message("BONJOUR G8", fec="hamming")
         with self.assertRaisesRegex(ValueError, "Transmission tronquée"):
-            recevoir_signal(self.signal[:-20])
+            recevoir_signal(signal_protege[:-20])
 
     def test_stop_invalide_diagnostique_sans_le_forcer(self):
         bits = [1] * 90 + [0] + [0] * 8 + [0]

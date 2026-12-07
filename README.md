@@ -1,7 +1,7 @@
 # Modem acoustique G8 — modules 1 à 3
 UNH · Télématique L3 · Ass. Nathan MBAYO · 2026–2027
 
-Préparation des données, CPFSK, réception audio et ARQ. Le transfert complet de fichiers jusqu'à 2 Kio est maintenant intégré en simulation locale ; le canal ARQ audio entre deux PC reste à implémenter.
+Préparation des données, CPFSK, réception audio et ARQ. Le transfert de fichiers jusqu'à 2 Kio et le canal ARQ audio semi-duplex sont implémentés et testés en simulation/blocs et avec des mocks. Aucune validation physique entre deux PC n'est revendiquée.
 
 ## Fichiers à remettre
 
@@ -91,9 +91,58 @@ python graphiques_module3.py
 ```
 
 Voir la [phase 3](docs/MODULE3_PHASE3.md) et le [guide pratique pour deux PC](docs/GUIDE_DEUX_PC.md).
-**Aucun réseau commun n'est nécessaire pour les essais acoustiques.** Le guide
-donne les commandes du premier test sonore et distingue celui-ci d'un transfert
-de fichier avec ACK/NAK audio, encore à implémenter.
+**Aucun réseau commun n'est nécessaire pour les essais acoustiques.** Le guide distingue le test sonore direct du transfert logiciel ARQ audio, dont
+la validation physique ACK/NAK reste à effectuer.
+
+## Protection contre le bruit
+
+La réception WAV accepte `--protection off|basic|advanced`. `basic` conserve le
+passe-bande historique et est le défaut; `advanced` ajoute uniquement la
+neutralisation prudente des clics isolés. Les détails, résultats AWGN
+reproductibles et limites sont dans [OPTIMISATION_PROTECTION_SIGNAL.md](docs/OPTIMISATION_PROTECTION_SIGNAL.md).
+
+## Emission 8N1 historique et FEC optionnelle
+
+Par défaut, `emettre.py` transmet les octets en 8N1 historique, sans Hamming ni
+encapsulation propriétaire. Le mode renforcé reste disponible explicitement :
+
+```bash
+python emettre.py "message" --profil G8 --fec hamming
+python emettre.py "message" --profil G8 --fec off
+```
+
+Le format Hamming(12,8) encapsule le texte avec longueur et CRC-16, corrige au
+plus une erreur par mot et laisse le CRC rejeter les erreurs résiduelles. La
+réception reconnait les anciens flux 8N1 et le format renforcé. Cette FEC ne
+s'insère pas dans TLM-HDLC/ARQ.
+
+```bash
+python recevoir.py capture.wav --profil G8 --protection basic
+python mesures_protection_signal.py --essais 20
+python mesures_acoustiques.py --essais 3
+python enregistrer_bruit_ambiant.py --categorie ventilateur --duree 30 --device 2
+python campagne_faux_positifs.py --captures 100
+```
+
+Les perturbations de la phase 2 sont synthétiques et reproductibles; les
+captures microphone ne sont créées que par la dernière commande. Voir la
+[documentation de protection](docs/OPTIMISATION_PROTECTION_SIGNAL.md) pour le
+protocole entre deux PC et les limites ARQ physiques.
+
+Pour analyser une capture réellement obtenue avec les trois protections, sans
+utiliser la référence pendant le décodage :
+
+```bash
+python analyser_capture_physique.py capture.wav --profil G8 --reference "message de test" --archiver
+```
+
+## ARQ audio semi-duplex
+
+Le logiciel de transfert audio est disponible via [transfert_audio.py](transfert_audio.py).
+Les commandes exactes, l'architecture, la convention SHA-256 et les limites
+matérielles sont dans [CANAL_ARQ_PHYSIQUE.md](docs/CANAL_ARQ_PHYSIQUE.md).
+Les tests simulés ne valident pas les périphériques, le canal acoustique ni
+les retransmissions physiques.
 
 ## Validation en séance
 

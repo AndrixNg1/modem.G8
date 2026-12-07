@@ -10,6 +10,7 @@ from modem_fsk import moduler
 from emettre import encoder_message, profils, signal_message, ecrire_wav, ANNONCE_SECONDES
 from modem_fsk import energie, demoduler, synchroniser_porteuse
 from recevoir import recevoir_wav
+from protection_trame import SYNC_BITS
 
 class TestFSKPhase1(unittest.TestCase):
     def test_bit_zero_et_un(self):
@@ -42,7 +43,8 @@ class TestFSKPhase1(unittest.TestCase):
     def test_porteuse_annonce_et_wav(self):
         signal,bits,p=signal_message("A","G8")
         self.assertEqual(bits[:int(ANNONCE_SECONDES*R)],[1]*90)
-        self.assertEqual(len(signal),(90+10)*SAMPLES_PER_BIT)
+        self.assertEqual(bits[90:90 + len(SYNC_BITS)], SYNC_BITS)
+        self.assertEqual(len(signal), len(bits) * SAMPLES_PER_BIT)
         with tempfile.TemporaryDirectory() as d:
             chemin=ecrire_wav(Path(d)/"fsk.wav",signal,p["fe"]); fe,lu=wavfile.read(chemin)
             self.assertEqual(fe,FE); self.assertEqual(len(lu),len(signal)); self.assertLessEqual(np.max(np.abs(lu)),AMPLITUDE)

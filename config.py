@@ -26,4 +26,4 @@ def profil(nom="G8"):
 F0, F1, R = G8["f0"], G8["f1"], G8["R"]
 BIT_DURATION = 1 / R
 SAMPLES_PER_BIT = FE // R
-BANDWIDTH_THEORIQUE = 2 * (F1 - F0) + 2 * R
+BANDWIDTH_THEORIQUE = abs(F1 - F0) + 2 * R

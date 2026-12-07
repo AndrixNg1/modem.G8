@@ -40,6 +40,10 @@ de la boucle locale J2, où l'en-tête occupe une trame séparée.
 - Le TEB brut est compté avant CRC sur les bits réellement modulés puis
   démodulés, synchronisation provisoire incluse et supposée connue, dans les
   deux sens et sur les retransmissions. Il ne représente pas le canal physique.
+- Le TEB brut de cette simulation n'inclut ni l'acquisition d'horloge ni les
+  erreurs de périphérique; la synchronisation est alignée dans le simulateur.
+  Les pertes/insertions de bits y sont comptées, mais le TEB physique à distance
+  reste non mesuré.
 - Les réalisations AWGN sont indépendantes par essai/bloc/tentative/sens.
   Avec et sans ARQ, la première émission d'un même bloc utilise le même bruit.
 - Le débit utile du transfert est nul en cas d'abandon, même si une partie
@@ -48,9 +52,11 @@ de la boucle locale J2, où l'en-tête occupe une trame séparée.
 
 Les nouvelles campagnes sont dans `mesures/module3/simulation_corrigee/`.
 Les CSV historiques de `simulation/` restent intacts et ne doivent pas être
-mélangés aux nouveaux résultats. À −6 dB, les nouveaux essais donnent 20/20
-avec ARQ, 11/20 sans retransmission, et 13 retransmissions au total. Ce résultat
-remplace la comparaison historique 20/20 contre 13/20 pour la nouvelle campagne.
+mélangés aux nouveaux résultats. La synthèse du dossier corrigé donne à −6 dB :
+ARQ **20/20**, sans retransmission **11/20**, gain de **45 points** et
+**13 retransmissions**. Le S/B de cette campagne est un rapport AWGN généré et
+recalculé numériquement, pas une mesure acoustique. La précédente campagne
+20/20 contre 13/20 reste historique et n'est pas fusionnée avec ces données.
 
 ```bash
 python mesures_arq.py
@@ -66,7 +72,9 @@ Les tests couvrent TXT, CSV, PNG, ZIP, binaire, fichier vide, 1 Kio et 2 Kio,
 compression utile/inutile, perte d'ACK, abandon, paquet tronqué, tailles
 incohérentes et protection des fichiers existants.
 
-La suite est le canal audio ARQ semi-duplex : émission d'une I, écoute de
-l'ACK/NAK sur l'autre PC, temporisation réelle, retransmission puis fermeture
-de session. Il n'est pas encore implémenté. Le [guide deux PC](GUIDE_DEUX_PC.md)
-décrit le premier essai sonore réalisable et les limites actuelles.
+Le canal audio ARQ semi-duplex et la reconstruction des trames réparties sur
+plusieurs blocs sont maintenant implémentés. `tests/test_transfert_audio_simule.py`
+exerce les I/ACK/NAK avec le modulateur/démodulateur, des blocs simulés et des
+extrémités indépendantes. Les tests ne valident pas encore la temporisation
+PortAudio, le routage, les pertes acoustiques ni le SHA-256 entre deux machines.
+Le [guide deux PC](GUIDE_DEUX_PC.md) décrit les essais physiques restant à faire.
