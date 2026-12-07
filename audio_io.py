@@ -3,6 +3,7 @@ from pathlib import Path
 import queue
 import threading
 import time
+import math
 import numpy as np
 from scipy.io import wavfile
 from config import FE
@@ -89,13 +90,23 @@ def statistiques(signal):
 class FluxEntreeAudio:
     """Flux d'entrée continu avec comptage exact et attente bornée."""
 
-    def __init__(self, fe=FE, device=None, taille_bloc=1024):
+    def __init__(self, fe=FE, device=None, taille_bloc=1024,
+                 reserve_secondes=8.0):
         if fe <= 0 or taille_bloc <= 0:
             raise ValueError("Fréquence et taille de bloc positives requises")
+        if not np.isfinite(reserve_secondes) or reserve_secondes <= 0:
+            raise ValueError("Réserve d'acquisition positive et finie requise")
         self.fe = fe
         self.device = device
         self.taille_bloc = taille_bloc
-        self._blocs = queue.Queue(maxsize=64)
+        # La démodulation et les contrôles HDLC/CRC prennent ponctuellement
+        # plus d'une seconde. À 48 kHz, les 64 blocs de 1024 échantillons
+        # précédents ne couvraient que 1,36 s : le callback PortAudio pouvait
+        # remplir la file pendant ce calcul, puis rendre la session ARQ
+        # irrécupérable. Huit secondes restent une mémoire bornée (~1,5 Mio
+        # en float32 mono) tout en laissant la réception rattraper ce retard.
+        self.capacite_blocs = max(64, math.ceil(fe * reserve_secondes / taille_bloc))
+        self._blocs = queue.Queue(maxsize=self.capacite_blocs)
         self._pending = np.empty((0, 1), dtype=np.float32)
         self._erreur = None
         self._stream = None

@@ -18,6 +18,13 @@ attendre la fin d'une fenêtre longue. Le silence n'entraîne pas de NAK; une
 trame complète avec CRC/HDLC invalide en entraîne un. Les transmissions
 tronquées restent incomplètes et n'obtiennent pas de NAK automatique.
 
+La porteuse f1 est une annonce, pas une donnée : G8 émet au minimum 90
+symboles à 7600 Hz (0,3 s), puis le SYNC et la trame. La réception autorise
+une annonce prolongée (`--duree` peut l'allonger), mais attend au minimum 68
+symboles f1, le SYNC complet, les fanions et le CRC. Tant que la porteuse est
+encore en cours, le résultat est `incomplet`/`IDLE` : aucun ACK, NAK ou octet
+n'est fabriqué à partir du bruit.
+
 États journalisés : `IDLE`, `TRANSMISSION_I`, `ATTENTE_ACK`, `RECEPTION_I`,
 `VALIDATION_CRC`, `EMISSION_ACK`, `EMISSION_NAK`, `RETRANSMISSION`, `TERMINE`
 et `ABANDON`. Les temps sont monotones; le timeout et cinq tentatives restent
@@ -66,9 +73,16 @@ aucune normalisation après capture ne masque le problème. Réduire gain micro,
 volume système ou émission avant un essai matériel.
 
 Une acquisition contenant NaN/Inf est maintenant refusée explicitement avant
-le démodulateur. Le serveur tolère une fenêtre invalide, mais s'arrête après
-trois acquisitions invalides consécutives avec une erreur de périphérique/
-routage compréhensible. Vérifier d'abord l'entrée seule :
+le démodulateur. Le serveur tolère une fenêtre invalide, remet son compteur à
+zéro dès qu'une acquisition réussit, mais s'arrête après trois échecs
+consécutifs. Le message final conserve le détail PortAudio de la dernière
+erreur (timeout, overflow, etc.) au lieu de le masquer. Vérifier d'abord
+l'entrée seule :
+
+Le flux conserve jusqu'à huit secondes de blocs mono à 48 kHz pendant le
+traitement DSP/HDLC. Cette réserve absorbe les calculs ponctuels de
+démodulation; un vrai overflow au-delà de cette capacité reste une erreur
+explicite, jamais une perte silencieusement acceptée.
 
 ```bash
 python recevoir.py --micro --duree 1 --device 15 \

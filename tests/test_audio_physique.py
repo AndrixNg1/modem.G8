@@ -75,6 +75,11 @@ class TestAudioPhysique(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,"overflow"):
                     flux.lire(48,timeout=.01)
                 self.assertEqual(flux.overflows,1)
+
+    def test_flux_reserve_huit_secondes_pour_le_traitement_dsp(self):
+        flux=audio_io.FluxEntreeAudio(fe=48000, taille_bloc=1024)
+        self.assertEqual(flux.capacite_blocs, 375)
+        self.assertEqual(flux._blocs.maxsize, 375)
     def test_normalisation_indices_noms_et_defaut(self):
         self.assertEqual(audio_io.normaliser_peripherique("15"),15)
         self.assertEqual(audio_io.normaliser_peripherique(" USB Audio "),"USB Audio")

@@ -61,7 +61,12 @@ def recevoir(dossier, profil, protection, entree_audio, sortie_audio, fenetre=1.
             restant=(fin_final or fin)-time.monotonic()
             serveur.ecouter_une_fois(min(bloc_s,max(.01,restant)),flux=flux)
             if serveur.acquisitions_invalides >= 3:
-                raise RuntimeError("Trois acquisitions audio invalides consécutives : vérifier --entree-audio et PulseAudio")
+                detail = serveur.derniere_erreur_acquisition or "cause non fournie par PortAudio"
+                raise RuntimeError(
+                    "Trois acquisitions audio invalides consécutives : "
+                    f"{detail}. Vérifier --entree-audio, la source PulseAudio/PipeWire "
+                    "et lancer `python recevoir.py --liste-peripheriques`"
+                )
             if serveur.termine and fin_final is None: fin_final=time.monotonic()+garde_fin
     if not serveur.termine: raise RuntimeError("Session terminée sans dernière trame valide")
     charge=bytes(serveur.recepteur.donnees)

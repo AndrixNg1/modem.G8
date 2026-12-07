@@ -147,3 +147,125 @@ les retransmissions physiques.
 ## Validation en séance
 
 J1 et J2 restent à faire valider par l'enseignant. Remplir le journal avec les mesures réelles, comparer à la fiche A1 et compléter les annexes applicables. Sauvegarder le dossier sur deux supports. Chaque membre doit pouvoir expliquer le code.
+
+
+moi 
+        test simple
+
+
+
+pactl set-default-sink alsa_output.pci-0000_00_1f.3.analog-stereo
+pactl set-default-source alsa_output.pci-0000_00_1f.3.analog-stereo.monitor
+
+pactl get-default-sink
+pactl get-default-source
+
+    ter B
+
+cd ~/Bureau/modem_G8/modem.G8
+
+python recevoir.py --micro \
+  --profil G8 \
+  --protection basic \
+  --duree 10 \
+  --delai-depart 0 \
+  --enregistrement /tmp/g8_boucle_locale.wav \
+  --attendu "TEST G8" \
+  --debug
+
+    ter A
+
+cd ~/Bureau/modem_G8/modem.G8
+
+sleep 1
+
+python emettre.py "TEST G8" \
+  --profil G8 \
+  --duree 3 \
+  --volume 0.5 \
+  --jouer \
+  --sortie /tmp/g8_emission.wav
+
+        ARQ 
+
+pactl set-default-sink alsa_output.pci-0000_00_1f.3.analog-stereo
+pactl set-default-source alsa_output.pci-0000_00_1f.3.analog-stereo.monitor
+
+    ter B
+
+cd ~/Bureau/modem_G8/modem.G8
+
+python transfert_audio.py recevoir \
+  --profil G8 \
+  --protection basic \
+  --dossier-reception reception/arq_local_01 \
+  --session 120 \
+  --garde-fin 5
+
+    ter A
+
+cd ~/Bureau/modem_G8/modem.G8
+
+sleep 1
+
+python transfert_audio.py envoyer exemple.txt \
+  --profil G8 \
+  --protection basic
+    
+    verifie 
+
+sha256sum exemple.txt reception/arq_local_01/exemple.txt
+
+     test sur un pc
+
+pactl set-default-sink alsa_output.pci-0000_00_1f.3.analog-stereo
+pactl set-default-source alsa_output.pci-0000_00_1f.3.analog-stereo.monitor
+
+sans protection
+
+    ter B
+
+python transfert_audio.py recevoir \
+  --profil G8 \
+  --protection off \
+  --dossier-reception reception/arq_reel_off \
+  --session 120 \
+  --garde-fin 5
+
+    ter A
+
+sleep 1
+
+python transfert_audio.py envoyer message_reel.txt \
+  --profil G8 \
+  --protection off
+
+  verif
+
+sha256sum message_reel.txt \
+  reception/arq_reel_off/message_reel.txt
+
+
+        avec protection
+
+    ter B
+
+python transfert_audio.py recevoir \
+  --profil G8 \
+  --protection basic \
+  --dossier-reception reception/arq_reel_basic \
+  --session 120 \
+  --garde-fin 5
+
+    ter A
+
+sleep 1
+
+python transfert_audio.py envoyer message_reel.txt \
+  --profil G8 \
+  --protection basic
+
+verif 
+
+sha256sum message_reel.txt \
+  reception/arq_reel_basic/message_reel.txt

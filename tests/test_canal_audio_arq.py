@@ -134,6 +134,28 @@ class TestCanalAudioARQ(unittest.TestCase):
             self.assertEqual(emissions,[])
             self.assertEqual(serveur.recepteur.stats.nak_emis,0)
 
+    def test_porteuse_encore_en_cours_reste_incomplete_jusquau_sync_et_crc(self):
+        """Une annonce prolongée ne doit ni être décodée ni provoquer un NAK."""
+        brute=construire_trame(0x18,0,b"porteuse")
+        signal=signal_trame(brute)
+        periode=48000 // 300
+        tampon=TamponAudioARQ("G8", "basic")
+
+        # Les 90 symboles f1 d'annonce sont présents, mais ni SYNC ni fanion
+        # ne le sont encore. Le serveur doit simplement poursuivre l'écoute.
+        capture,info=tampon.ajouter(signal[:90 * periode])
+        self.assertIsNone(capture)
+        self.assertEqual(info["raison"], "incomplet")
+
+        position=90 * periode
+        while position < len(signal) and capture is None:
+            capture,info=tampon.ajouter(signal[position:position + 4000])
+            position += 4000
+        self.assertIsNotNone(capture, info)
+        recu,info=decoder_capture(capture,"G8","basic")
+        self.assertEqual(recu,brute)
+        self.assertEqual(info["raison"], "ok")
+
     def test_tampon_audio_borne_la_memoire_et_compte_les_echantillons_evictions(self):
         tampon=TamponAudioARQ("G8","off",max_samples=1600)
         tampon.ajouter(np.zeros(2400))
@@ -163,5 +185,25 @@ class TestCanalAudioARQ(unittest.TestCase):
         self.assertEqual(bytes(serveur.recepteur.donnees),b"continu")
         self.assertEqual(len(reponses),1)
         self.assertEqual((flux.suspensions,flux.reprises),(1,1))
+
+    def test_compteur_acquisitions_invalides_est_consecutif_et_conserve_detail(self):
+        serveur=ServeurAudioARQ("G8", "off")
+        class FluxEnErreur:
+            echantillons_recus=0
+            overflows=0
+            def lire(self, *_args, **_kwargs):
+                raise RuntimeError("source PipeWire indisponible")
+        serveur.ecouter_une_fois(.01, flux=FluxEnErreur())
+        self.assertEqual(serveur.acquisitions_invalides, 1)
+        self.assertEqual(serveur.derniere_erreur_acquisition,
+                         "source PipeWire indisponible")
+
+        # Une fenêtre réellement acquise réinitialise le compteur : trois
+        # échecs séparés par une lecture valide ne doivent pas terminer la
+        # session.
+        with patch("canal_audio_arq.enregistrer", return_value=(np.zeros(480), {"ecretage": False})):
+            serveur.ecouter_une_fois(.01, flux=object())
+        self.assertEqual(serveur.acquisitions_invalides, 0)
+        self.assertIsNone(serveur.derniere_erreur_acquisition)
 
 if __name__=='__main__': unittest.main()

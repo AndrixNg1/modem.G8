@@ -281,6 +281,10 @@ class ServeurAudioARQ:
     def __init__(self, profil="G8", protection="basic", entree_audio=None, sortie_audio=None, bascule_s=.05):
         self.profil=profil; self.protection=protection; self.entree_audio=entree_audio; self.sortie_audio=sortie_audio
         self.bascule_s=bascule_s; self.recepteur=RecepteurARQ(); self.journal=JournalAudio(); self.termine=False; self.acquisitions_invalides=0
+        # Ce compteur protège contre un périphérique/routage réellement en
+        # panne. Il doit représenter des échecs *consécutifs*, et non le
+        # cumul de fenêtres intermittentes sur une longue session.
+        self.derniere_erreur_acquisition=None
         self.tampon=TamponAudioARQ(profil,protection)
     def traiter_capture(self, capture):
         self.journal.changer("RECEPTION_I")
@@ -319,8 +323,11 @@ class ServeurAudioARQ:
                                       chemin,flux=flux,delai_initial=self.bascule_s if flux is None else 0)
         except (RuntimeError, ValueError) as exc:
             self.acquisitions_invalides += 1
+            self.derniere_erreur_acquisition = str(exc)
             self.journal.changer("IDLE", f"acquisition invalide: {exc}")
             return None
+        self.acquisitions_invalides = 0
+        self.derniere_erreur_acquisition = None
         self.journal.saturation |= stats['ecretage']
         candidate,info=self.tampon.ajouter(capture)
         if candidate is None:
