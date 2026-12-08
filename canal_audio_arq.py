@@ -148,13 +148,17 @@ class TamponAudioARQ:
             return None, {"ambigus":0,"raison":"silence"}
         bits_min=(round(.75*self.profil["annonce_secondes"]*self.profil["R"])
                   +1+len(SYNC))
-        if len(self.signal)<bits_min*(self.profil["fe"]//self.profil["R"]):
+        seuil_min=bits_min*(self.profil["fe"]//self.profil["R"])
+        if len(self.signal)<seuil_min:
             return None, {"ambigus":0,"raison":"incomplet"}
         trame,info=decoder_capture(self.signal,self.profil["nom"],self.protection)
         consomme=info.get("echantillons_consommes",0)
         capture=self.signal.copy() if trame is not None or consomme else None
         if consomme:
             self.signal=self.signal[min(consomme,len(self.signal)):]
+        elif trame is None and info.get("raison")=="Porteuse f1 suivie d'un bit de start f0 introuvable":
+            if len(self.signal)>seuil_min:
+                self.signal=self.signal[-seuil_min:]
         return capture,info
 
 
