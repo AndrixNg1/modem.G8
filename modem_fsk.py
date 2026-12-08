@@ -144,14 +144,14 @@ def synchroniser_porteuse(signal, f0, f1, R, fe=FE, min_porteuse_bits=1,
     # Un pur sinus FSK nominal garde un rapport voisin de 6 avec 160
     # échantillons/bit; 3 laisse une marge aux échos et gains inégaux tout en
     # rejetant les étroites coïncidences observées dans le bruit filtré.
-    candidats = np.flatnonzero((e0 > contraste_min * e1) & (niveau > seuil)
-                              & (coherence > coherence_min))
+    porteuse_ok = (niveau > seuil) & (coherence > coherence_min) & (e1 > contraste_min * e0)
+    valide = (e0 > contraste_min * e1) & (niveau > seuil) & (coherence > coherence_min)
+    valide[:min_porteuse_bits * taille] = False
+    for k in range(1, min_porteuse_bits + 1):
+        decalage = k * taille
+        valide[decalage:] &= porteuse_ok[:-decalage]
+    candidats = np.flatnonzero(valide)
     for candidat in candidats:
-        if candidat < min_porteuse_bits * taille:
-            continue
-        indices = candidat - np.arange(1, min_porteuse_bits + 1) * taille
-        if (np.all(niveau[indices] > seuil) and np.all(coherence[indices] > coherence_min)
-                and np.all(e1[indices] > contraste_min * e0[indices])):
             bas = max(min_porteuse_bits * taille, candidat - taille)
             haut = min(len(e0) - taille, candidat + taille)
             essais = np.arange(bas, haut + 1)
